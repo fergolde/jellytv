@@ -217,7 +217,7 @@ fn every_field_reports_the_page_whose_list_shows_it() {
     assert_eq!(fields_of(&audio), &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack]);
 }
 
-/// The HBR row is offered only while lossless audio is on, on the firmware its module is built for
+/// The HBR row is offered only while DTS or TrueHD to receiver is on, on the firmware its module is built for
 /// (`hbr_row`); without it the Playback list is exactly what it was.
 #[test]
 fn the_hbr_row_shows_only_when_offered() {

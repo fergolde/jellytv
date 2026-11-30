@@ -9173,6 +9173,20 @@ pub(crate) fn dts_passthrough() -> DtsPassthrough {
 pub(crate) fn restore_dts_passthrough(value: DtsPassthrough) {
     nj_platform::devcaps::set_dts_passthrough(value.is_on());
 }
+/// The TrueHD passthrough setting, held beside DTS's in `devcaps`.
+pub(crate) fn truehd_passthrough() -> DtsPassthrough {
+    if nj_platform::devcaps::truehd_passthrough() { DtsPassthrough::On } else { DtsPassthrough::Off }
+}
+pub(crate) fn restore_truehd_passthrough(value: DtsPassthrough) {
+    nj_platform::devcaps::set_truehd_passthrough(value.is_on());
+}
+pub(crate) fn set_truehd_passthrough(value: DtsPassthrough) -> bool {
+    let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_truehd_passthrough(value)))
+        .is_some_and(|write| matches!(write.classify(),
+            crate::catalog::session::async_persistence::CompletionOutcome::Durable(_)));
+    if saved { restore_truehd_passthrough(value); nj_machine::idle::invalidate(); }
+    saved
+}
 pub(crate) fn set_dts_passthrough(value: DtsPassthrough) -> bool {
     let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_dts_passthrough(value)))
         .is_some_and(|write| matches!(write.classify(),

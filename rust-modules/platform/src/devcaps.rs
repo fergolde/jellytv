@@ -120,6 +120,23 @@ pub fn set_dts_passthrough(on: bool) {
     }
 }
 
+/// The owner's TrueHD passthrough setting, kept like [`DTS_PASSTHROUGH`] and folded into an
+/// attempt's snapshot under the same receiver-output rule.
+static TRUEHD_PASSTHROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The TrueHD passthrough setting as last recorded.
+pub fn truehd_passthrough() -> bool {
+    TRUEHD_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Record the TrueHD passthrough setting, and when it is on, ask where the sound goes.
+pub fn set_truehd_passthrough(on: bool) {
+    TRUEHD_PASSTHROUGH.store(on, std::sync::atomic::Ordering::Relaxed);
+    if on {
+        sound_output::refresh();
+    }
+}
+
 /// The widest DTS track passthrough admits: a DTS-HD MA or DTS:X 7.1 track, whose 5.1 core is what
 /// reaches the receiver (`ff::dts_core_packet`).
 pub const DTS_PASSTHROUGH_MAX_CHANNELS: u32 = 8;
@@ -247,6 +264,10 @@ pub struct Caps {
     /// ([`Caps::with_dts_passthrough`]). False in `assumed()` and in the table read;
     /// [`effective_caps`] sets it for a play attempt.
     pub dts_passthrough: bool,
+    /// Dolby TrueHD may go to an external receiver unconverted (MAT bursts, where the player has a
+    /// route for them). Its own switch since issue #50: a soundbar can decode TrueHD and not DTS.
+    /// False in `assumed()` and in the table read; [`effective_caps`] sets it for a play attempt.
+    pub truehd_passthrough: bool,
 }
 
 /// The value [`caps`] answers before [`probe`] has run: [`Caps::assumed`].
@@ -278,6 +299,7 @@ impl Caps {
             audio_converter: false,
             dv_first_picture: DvFirstPicture::AnyIrap,
             dts_passthrough: false,
+            truehd_passthrough: false,
         }
     }
 
@@ -625,6 +647,7 @@ fn parse(s: &str) -> Option<Caps> {
         audio_converter: false,
         dv_first_picture: DvFirstPicture::AnyIrap,
         dts_passthrough: false,
+        truehd_passthrough: false,
     })
 }
 
@@ -787,11 +810,16 @@ pub fn effective_caps(rows: &[Refusal]) -> std::sync::Arc<Caps> {
         _ => boot.clone(),
     };
     next.audio_converter |= AUDIO_CONVERTER.load(std::sync::atomic::Ordering::Relaxed);
-    if DTS_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed) {
+    let dts = DTS_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed);
+    let truehd = TRUEHD_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed);
+    if dts || truehd {
         // The reading this attempt uses is the one already in; the nudge keeps the next fresh.
         sound_output::refresh();
         if sound_output::latest().is_receiver() {
-            next = next.with_dts_passthrough();
+            if dts {
+                next = next.with_dts_passthrough();
+            }
+            next.truehd_passthrough = truehd;
         }
     }
     std::sync::Arc::new(next)
@@ -1421,6 +1449,7 @@ mod tests {
         no_dts.audio.clear();
         assert_eq!(no_dts.with_dts_passthrough().audio, "dts");
         assert!(!Caps::assumed().dts_passthrough, "off unless an attempt turns it on");
+        assert!(!Caps::assumed().truehd_passthrough, "off unless an attempt turns it on");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! HBR support on rooted webOS 6 TVs, installed from Settings only when the owner asks for it.
 //!
-//! Native Jelly ships no kernel module. When the owner turns on *Lossless audio to receiver* and then
+//! Native Jelly ships no kernel module. When the owner turns on *DTS to receiver* or *Dolby TrueHD to receiver* and then
 //! explicitly chooses *Download and install* under the HBR row (whose description says what that
 //! installs and that it runs in the TV's kernel), this:
 //!

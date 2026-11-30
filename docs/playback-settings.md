@@ -27,10 +27,15 @@ Audio passthrough remains the television's Digital Sound Output setting.
 
 ## Lossless audio to receiver
 
-**Playback → Lossless audio to receiver** (off by default, saved on this television; persisted as
-`dts_passthrough`) sends DTS, DTS-HD and Dolby TrueHD to an external receiver unconverted. Many sets
+**Playback → DTS to receiver** and **Playback → Dolby TrueHD to receiver** (off by default, saved on
+this television; persisted as `dts_passthrough` and `truehd_passthrough`) send DTS / DTS-HD and Dolby
+TrueHD to an external receiver unconverted. They were one setting until issue #50 (a soundbar may
+decode one family and not the other); an unset `truehd_passthrough` follows `dts_passthrough`, so a
+TV that had the single setting on keeps both. `devcaps::effective_caps` folds each into its own
+`Caps` flag (`dts_passthrough`, `truehd_passthrough`), and `engine::receiver_ready` reads the
+format's own flag. Many sets
 have no DTS decoder (a webOS 6 C1 refuses a `DTS` Load with `type=18 num=601`) and none plays TrueHD
-from an app. The setting is used only while `com.webos.service.audio/getSoundOutput` reports an
+from an app. Each is used only while `com.webos.service.audio/getSoundOutput` reports an
 HDMI ARC or optical output (`external_arc`, its soundbar variants such as `external_arc_sound_alive`
 or `external_arc_sound_mode_sync`, or `external_optical`): on the TV's speakers the bursts would be
 noise. The output is read again when each DTS or TrueHD playback starts, and an output that does
@@ -45,7 +50,8 @@ Three routes, chosen per title, best first:
 | DD+ carrier, 192 kHz | DTS-HD MA up to ~6 Mb/s per frame (larger frames send their core) | webOS 6, and a receiver LG passes Dolby Digital Plus through to |
 | PCM core | the DTS 5.1 core | any receiver on ARC/eARC or optical |
 
-Without HBR, TrueHD keeps the on-TV AC-3 conversion (`ff_audio_convert.rs`).
+Without HBR, or with *Dolby TrueHD to receiver* off, TrueHD keeps the on-TV AC-3 conversion
+(`ff_audio_convert.rs`).
 
 **The PCM core.** The app packs each 48 kHz DTS core frame into an IEC 61937 burst (as FFmpeg's
 `spdif` muxer does) and declares the stream `PCM` with `pcmInfo` S16LE stereo 48 (kHz). LG allocates
@@ -80,7 +86,7 @@ install the module; it only uses a lease node something else has put in its sand
 dts_restore_plus offers its webOS 6 build, that something is the same installer
 (`companion/hbr/nativejelly-hbr.sh`), run as root through Homebrew Channel's `exec` either by the
 companion app in `companion/hbr/` (Native Jelly HBR) or, on explicit request, by Native Jelly itself:
-with lossless audio on, on webOS 6, the Playback page shows *Atmos, TrueHD and DTS:X (root)*, and
+with DTS or TrueHD to receiver on, on webOS 6, the Playback page shows *Atmos, TrueHD and DTS:X (root)*, and
 *Download and install* (after a confirmation) downloads the module and loader from this repository
 at a pinned commit, refuses them unless their SHA-256 values match the ones compiled in, and runs
 the installer, which checks its root-owned copies against the same values before loading anything

@@ -637,6 +637,11 @@ pub struct Session {
     /// at the default like [`Session::skip_interval`].
     #[serde(default, deserialize_with = "de_soft_dts_passthrough", skip_serializing_if = "is_default_dts_passthrough")]
     pub(crate) dts_passthrough: DtsPassthrough,
+    /// **Dolby TrueHD to a receiver unconverted** (MAT over HBR). `None` until the owner sets it,
+    /// and then it follows [`Session::dts_passthrough`]: before the two were split (issue #50) one
+    /// setting covered both formats, so an install that turned it on keeps TrueHD on too.
+    #[serde(default, deserialize_with = "de_soft_truehd_passthrough", skip_serializing_if = "Option::is_none")]
+    pub(crate) truehd_passthrough: Option<DtsPassthrough>,
     #[serde(default, deserialize_with = "de_soft_episode_navigation", skip_serializing_if = "is_default_episode_navigation")]
     pub(crate) episode_navigation: EpisodeNavigation,
     /// **Device-wide ambient memory**: the last hero `UltraBlurColors` envelope Home actually
@@ -763,6 +768,8 @@ struct CanonicalSessionPreferences {
     instant_dpad_seeking: InstantDpadSeeking,
     #[serde(default, deserialize_with = "de_soft_dts_passthrough", skip_serializing_if = "is_default_dts_passthrough")]
     dts_passthrough: DtsPassthrough,
+    #[serde(default, deserialize_with = "de_soft_truehd_passthrough", skip_serializing_if = "Option::is_none")]
+    truehd_passthrough: Option<DtsPassthrough>,
     #[serde(default, deserialize_with = "de_soft_episode_navigation", skip_serializing_if = "is_default_episode_navigation")]
     episode_navigation: EpisodeNavigation,
     #[serde(default, deserialize_with = "de_soft_vec", skip_serializing_if = "Vec::is_empty")]
@@ -807,6 +814,7 @@ impl Default for CanonicalSessionPreferences {
             root_back: RootBack::PlatformHome,
             instant_dpad_seeking: InstantDpadSeeking::Off,
             dts_passthrough: DtsPassthrough::Off,
+            truehd_passthrough: None,
             episode_navigation: EpisodeNavigation::On,
             plaintext_consent: Vec::new(),
             server_key_pins: Vec::new(),
@@ -873,6 +881,7 @@ fn split_public(session: &Session) -> Result<nj_platform::storage::state::Public
         root_back: session.root_back.clone(),
         instant_dpad_seeking: session.instant_dpad_seeking,
         dts_passthrough: session.dts_passthrough,
+        truehd_passthrough: session.truehd_passthrough,
         episode_navigation: session.episode_navigation,
         plaintext_consent: session.plaintext_consent.clone(),
         server_key_pins: session.server_key_pins.clone(),
@@ -951,6 +960,7 @@ pub(crate) fn join_canonical(
         root_back: preferences.root_back,
         instant_dpad_seeking: preferences.instant_dpad_seeking,
         dts_passthrough: preferences.dts_passthrough,
+        truehd_passthrough: preferences.truehd_passthrough,
         episode_navigation: preferences.episode_navigation,
         plaintext_consent: preferences.plaintext_consent,
         server_key_pins: preferences.server_key_pins,
@@ -988,6 +998,7 @@ fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Sessio
         root_back: preferences.root_back,
         instant_dpad_seeking: preferences.instant_dpad_seeking,
         dts_passthrough: preferences.dts_passthrough,
+        truehd_passthrough: preferences.truehd_passthrough,
         episode_navigation: preferences.episode_navigation,
         plaintext_consent: preferences.plaintext_consent,
         server_key_pins: preferences.server_key_pins,
@@ -1486,6 +1497,11 @@ fn de_soft_dts_passthrough<'de, D: Deserializer<'de>>(d: D) -> Result<DtsPassthr
     Ok(serde_json::from_value(v).unwrap_or_default())
 }
 fn is_default_dts_passthrough(value: &DtsPassthrough) -> bool { *value == DtsPassthrough::default() }
+/// An unreadable TrueHD value is an unset one, which follows the DTS setting.
+fn de_soft_truehd_passthrough<'de, D: Deserializer<'de>>(d: D) -> Result<Option<DtsPassthrough>, D::Error> {
+    let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(None); };
+    Ok(serde_json::from_value(v).ok())
+}
 
 /// Install-wide playback navigation option; unknown persisted values use the safe default.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -2718,6 +2734,11 @@ impl Session {
     pub(crate) fn dts_passthrough(&self) -> DtsPassthrough { self.dts_passthrough }
     pub(crate) fn with_dts_passthrough(&self, value: DtsPassthrough) -> Self {
         let mut next = self.clone(); next.dts_passthrough = value; next
+    }
+    /// TrueHD's setting: its own once set, else the DTS one (see the field).
+    pub(crate) fn truehd_passthrough(&self) -> DtsPassthrough { self.truehd_passthrough.unwrap_or(self.dts_passthrough) }
+    pub(crate) fn with_truehd_passthrough(&self, value: DtsPassthrough) -> Self {
+        let mut next = self.clone(); next.truehd_passthrough = Some(value); next
     }
     pub(crate) fn with_instant_dpad_seeking(&self, value: InstantDpadSeeking) -> Self {
         let mut next = self.clone(); next.instant_dpad_seeking = value; next
@@ -6369,6 +6390,23 @@ mod playback_navigation_preferences_tests {
         assert!(!json.contains("instant_dpad_seeking"));
         assert!(!json.contains("episode_navigation"));
     }
+    #[test]
+    fn truehd_passthrough_follows_dts_until_set_and_then_stands_alone() {
+        let old: Session = serde_json::from_str(r#"{"dts_passthrough":"on"}"#).unwrap();
+        assert_eq!(old.truehd_passthrough(), DtsPassthrough::On, "one setting used to cover both");
+        assert_eq!(Session::default().truehd_passthrough(), DtsPassthrough::Off);
+        let split = old.with_truehd_passthrough(DtsPassthrough::Off);
+        assert_eq!((split.dts_passthrough(), split.truehd_passthrough()), (DtsPassthrough::On, DtsPassthrough::Off));
+        let json = serde_json::to_string(&split).unwrap();
+        let back: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.truehd_passthrough(), DtsPassthrough::Off, "an explicit Off survives a save");
+        let dolby_only = Session::default().with_truehd_passthrough(DtsPassthrough::On);
+        assert_eq!((dolby_only.dts_passthrough(), dolby_only.truehd_passthrough()), (DtsPassthrough::Off, DtsPassthrough::On));
+        assert!(!serde_json::to_string(&Session::default()).unwrap().contains("truehd_passthrough"));
+        let junk: Session = serde_json::from_str(r#"{"dts_passthrough":"on","truehd_passthrough":7}"#).unwrap();
+        assert_eq!(junk.truehd_passthrough(), DtsPassthrough::On, "an unreadable value is unset");
+    }
+
     #[test]
     fn dts_passthrough_defaults_off_omits_and_survives_the_split() {
         for raw in ["null", "42", "\"future\"", "true"] {
