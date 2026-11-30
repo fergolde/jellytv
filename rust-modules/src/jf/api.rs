@@ -336,7 +336,7 @@ impl<'a> Jf<'a> {
         use std::time::{Duration, Instant};
         static LAST: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
         let Ok(mut m) = LAST.get_or_init(Default::default).lock() else { return false };
-        let key = self.origin().base().to_ascii_lowercase();
+        let key = self.origin().server_url().to_ascii_lowercase();
         let now = Instant::now();
         if m.get(&key).is_some_and(|t| now.duration_since(*t) < Duration::from_secs(60)) {
             return false;
@@ -623,7 +623,7 @@ impl<'a> Jf<'a> {
             return false;
         };
         let series_last = item.series_id.as_deref().and_then(|s| self.series_last_played(&ids::normalize(s)));
-        let server = self.origin().base();
+        let server = self.origin().server_url();
         if !super::store::hide_on_deck(&server, &uid, deck_hide(&item, series_last)) {
             return false;
         }
@@ -642,7 +642,7 @@ impl<'a> Jf<'a> {
     /// played since; a removal that activity outdated is forgotten.
     fn without_hidden(&self, rows: Vec<BaseItemDto>) -> Vec<BaseItemDto> {
         let Some(uid) = self.user_id() else { return rows };
-        let server = self.origin().base();
+        let server = self.origin().server_url();
         let hidden = super::store::deck_hidden(&server, &uid);
         if hidden.is_empty() {
             return rows;

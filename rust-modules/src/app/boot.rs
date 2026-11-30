@@ -459,7 +459,7 @@ fn captured_dev_sources(servers: &[crate::dev::DevServer]) -> Vec<crate::catalog
         let origin = s.origin()?;
         Some(crate::catalog::session::SourceRef { machine_id: s.machine_id.clone(), name: s.name.clone(),
             address: s.resolve_pin().map_or_else(|| s.host.clone(), |pin| pin.addr().to_string()),
-            port: s.port, origin_url: origin.base(), token: s.token.clone(),
+            port: s.port, origin_url: origin.server_url(), token: s.token.clone(),
             shared_by: s.handle.clone(), owned: s.handle.is_empty(), tier: s.tier, ..Default::default() })
     }).collect()
 }
@@ -896,7 +896,7 @@ pub(crate) unsafe fn construct(
     let dev_primary = if let Some((origin, stored)) = &jf_stored {
         Some(crate::catalog::session::ServerRef {
             address: origin.host().to_owned(), port: i64::from(origin.port()),
-            origin_url: origin.base(), token: stored.token.clone(),
+            origin_url: origin.server_url(), token: stored.token.clone(),
             tier: Some(crate::catalog::probe::configured_tier(origin.host())), ..Default::default()
         })
     } else { (!forced_login && !dev_token.is_empty()).then(|| {
@@ -908,7 +908,7 @@ pub(crate) unsafe fn construct(
         }
         crate::catalog::session::ServerRef {
             address: origin.host().to_owned(), port: i64::from(origin.port()),
-            origin_url: origin.base(), token: dev_token.clone(),
+            origin_url: origin.server_url(), token: dev_token.clone(),
             tier: Some(crate::catalog::probe::configured_tier(origin.host())), ..Default::default()
         }
     }) };

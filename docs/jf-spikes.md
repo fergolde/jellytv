@@ -174,8 +174,9 @@ requested by sending the transcode profile with no Embed/External method for it.
 * Plain HTTP LAN servers are the common case (port 8096). They go through the existing plaintext
   credential authority (`plex::grant`): developer builds allow them, store builds require the
   consent screen — the `Authorization` header counts as a credential exactly like `X-Plex-Token`.
-* HTTPS (8920 or a reverse proxy) uses the libcurl arm unchanged. Reverse proxies with a path
-  prefix are **not** supported in v1 (`Origin` carries no path).
+* HTTPS (8920 or a reverse proxy) uses the libcurl arm unchanged. A server behind a path prefix
+  (`https://host/jellyfin`) is supported since issue #52: the typed path becomes the origin's mount
+  (`Origin::mount`), which every API request and media URL is sent under.
 * UDP discovery (`who is JellyfinServer?` on 7359) is deferred: v1 takes a typed address.
 
 ## Corrections to the analysis

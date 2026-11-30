@@ -1717,7 +1717,7 @@ impl ServerRef {
     /// The gate stays where it is, and the `port as i32` below is the same cast those readers were
     /// already doing, kept in one documented place instead of three.
     pub fn origin(&self) -> Origin {
-        Origin::parse(&self.origin_url)
+        Origin::parse_server(&self.origin_url)
             .unwrap_or_else(|| Origin::http(&self.address, self.port as i32))
     }
 
@@ -1866,7 +1866,7 @@ impl SourceRef {
     /// establishes for this whole struct.
     pub fn origin(&self) -> Option<Origin> {
         if !self.origin_url.is_empty() {
-            return Origin::parse(&self.origin_url);
+            return Origin::parse_server(&self.origin_url);
         }
         if self.address.is_empty() {
             return None;
@@ -2808,7 +2808,7 @@ impl Session {
     /// here would wrongly send its user back to the QR flow.
     fn server_dialable(&self) -> bool {
         if !self.server.origin_url.is_empty() {
-            return Origin::parse(&self.server.origin_url).is_some();
+            return Origin::parse_server(&self.server.origin_url).is_some();
         }
         !self.server.address.is_empty() && super::probe::dial_port(self.server.port).is_some()
     }

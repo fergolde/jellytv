@@ -350,6 +350,8 @@ fn request_with(
 /// Is there a credential in this request? `X-Plex-Token=` (PMS) and `ApiKey=` (Jellyfin) in the
 /// query, or an `X-Plex-Token` / `Authorization` header. The Jellyfin query parameter is matched
 /// as a whole parameter NAME, so a path segment that merely contains the letters cannot trip it.
+/// `path` is server-relative: a mounted server's request target goes through [`Origin::relative`]
+/// first, or `/jellyfin/Users/AuthenticateByName` would not read as the sign-in it is.
 fn carries_credential(path: &str, headers: &[&str]) -> bool {
     crate::jf::url::has_api_key(path)
         // A Jellyfin sign-in carries the password (or the Quick Connect secret) in its BODY: it is
@@ -370,7 +372,7 @@ pub(crate) fn credential_transport_allowed_by_policy(
     headers: &[&str],
     policy: CredentialPolicy,
 ) -> bool {
-    !carries_credential(path, headers) || crate::catalog::grant::allowed_under(policy, origin)
+    !carries_credential(origin.relative(path), headers) || crate::catalog::grant::allowed_under(policy, origin)
 }
 
 /// The shared control/media credential boundary: a request that carries a credential reaches the
@@ -385,7 +387,7 @@ pub(crate) fn credential_transport_allowed(origin: &Origin, path: &str, headers:
         headers,
         CredentialPolicy::build(),
     );
-    if !origin.is_tls() && carries_credential(path, headers) {
+    if !origin.is_tls() && carries_credential(origin.relative(path), headers) {
         static REPORTED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
         if let Some(line) = plaintext_credential_report(&REPORTED, CredentialPolicy::build(), allowed) {
             nj_base::eventlog::log(line);
@@ -1055,6 +1057,17 @@ mod tests {
         }
         assert!(!carries_credential("/System/Info/Public", &[ACCEPT_JSON]), "the anonymous probe carries nothing");
         assert!(!carries_credential("/Users/Public", &[ACCEPT_JSON]));
+    }
+
+    /// Issue #52's mount must not hide a sign-in from the policy: under `/jellyfin` the password
+    /// rides `/jellyfin/Users/AuthenticateByName`, and plaintext still needs consent for it.
+    #[test]
+    fn a_mounted_jellyfin_sign_in_is_still_a_credential() {
+        let origin = Origin::parse_server("http://192.168.1.20:8096/jellyfin").unwrap();
+        for path in ["/jellyfin/Users/AuthenticateByName", "/JellyFin/users/authenticatewithquickconnect"] {
+            assert!(!credential_transport_allowed_by_policy(&origin, path, &[ACCEPT_JSON], CredentialPolicy::HttpsOnly), "{path}");
+        }
+        assert!(credential_transport_allowed_by_policy(&origin, "/jellyfin/System/Info/Public", &[ACCEPT_JSON], CredentialPolicy::HttpsOnly));
     }
 
     #[test]

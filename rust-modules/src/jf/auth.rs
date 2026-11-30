@@ -290,6 +290,46 @@ pub fn sign_out(c: &crate::catalog::Client) -> bool {
 mod tests {
     use super::*;
 
+    /// A server that answers Jellyfin only under `/jellyfin` and its own web page everywhere else,
+    /// as AIOStreams does (issue #52). Serves `conns` connections, then returns the request lines.
+    fn mounted_server(conns: usize) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = srv.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..conns {
+                let Ok((mut s, _)) = srv.accept() else { break };
+                let mut req = [0u8; 4096];
+                let n = s.read(&mut req).unwrap_or(0);
+                let line = String::from_utf8_lossy(&req[..n]).lines().next().unwrap_or("").to_owned();
+                let body = if line.starts_with("GET /jellyfin/System/Info/Public ") {
+                    r#"{"ServerName":"aio","Version":"10.10.0","ProductName":"Jellyfin Server","Id":"abc123","StartupWizardCompleted":true}"#
+                } else {
+                    "<!doctype html><title>AIOStreams</title>"
+                };
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+                seen.push(line);
+            }
+            seen
+        });
+        (port, h)
+    }
+
+    /// Issue #52: a server address with a path (`https://host/jellyfin`) reached the root instead,
+    /// got the web page and was refused as "not Jellyfin". The typed path is where the API lives.
+    #[test]
+    fn a_server_mounted_under_a_path_is_found_at_that_path() {
+        let (port, h) = mounted_server(1);
+        let typed = format!("http://127.0.0.1:{port}/jellyfin/");
+        let (origin, info) = probe_first(&super::super::address::candidates(&typed), "test-client")
+            .expect("the server at /jellyfin is a Jellyfin server");
+        assert_eq!(info.server_name, "aio");
+        assert_eq!(origin.mount(), "/jellyfin");
+        assert_eq!(origin.server_url(), format!("http://127.0.0.1:{port}/jellyfin"));
+        assert_eq!(h.join().unwrap(), vec!["GET /jellyfin/System/Info/Public HTTP/1.1".to_owned()]);
+    }
+
     /// The server's own list: names and whether a password is asked, entries without an id or a
     /// name dropped, and anything that is not that list a malformed answer.
     #[test]

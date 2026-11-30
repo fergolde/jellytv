@@ -94,7 +94,7 @@ For future updates, open Native Jelly's entry in Homebrew Channel and select **U
 
 ## 4. Open Native Jelly and sign in
 
-Open **Native Jelly** from the TV's app launcher. Enter your Jellyfin server address and sign in with a password or Quick Connect.
+Open **Native Jelly** from the TV's app launcher. Enter your Jellyfin server address and sign in with a password or Quick Connect. If your server is reached under a path, such as `https://example.com/jellyfin`, enter the whole address including the path.
 
 **Installation is complete.** You can now use Native Jelly from the TV launcher. The remaining setup responsibility is keeping Developer Mode active, as described below.
 

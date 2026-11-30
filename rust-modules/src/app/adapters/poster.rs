@@ -1697,7 +1697,7 @@ fn fetch_image(client: &crate::catalog::Client, path: &str) -> Option<Vec<u8>> {
 /// conservative fallback for injected/older sessions that have not learned a machine id yet.
 fn disk_namespace(client: &crate::catalog::Client) -> String {
     if client.machine_id().is_empty() {
-        format!("origin:{}", client.origin().base())
+        format!("origin:{}", client.origin().server_url())
     } else {
         format!("machine:{}", client.machine_id())
     }

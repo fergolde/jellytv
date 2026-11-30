@@ -771,7 +771,21 @@ impl Jf<'_> {
             "AutoOpenLiveStream": false,
             "AlwaysBurnInSubtitleWhenTranscoding": ask.burn_subtitle,
         });
-        self.post(&format!("/Items/{guid}/PlaybackInfo"), &body)
+        let mut r: PlaybackInfoResponse = self.post(&format!("/Items/{guid}/PlaybackInfo"), &body)?;
+        // A server behind a mount may answer its own paths with the mount or without it; every
+        // path read from here on is server-relative, and the request methods mount it once.
+        let origin = self.origin();
+        for src in &mut r.media_sources {
+            if let Some(u) = src.transcoding_url.as_mut() {
+                *u = origin.relative(u).to_owned();
+            }
+            for st in &mut src.media_streams {
+                if let Some(u) = st.delivery_url.as_mut() {
+                    *u = origin.relative(u).to_owned();
+                }
+            }
+        }
+        Some(r)
     }
 
     /// Negotiate one playback: a single PlaybackInfo request, answered with the method, the URL
@@ -914,7 +928,7 @@ impl Jf<'_> {
         let path = if super::url::has_api_key(&path) { path } else { super::url::with_api_key(&path, &self.token()) };
         Negotiation::Playable(Negotiated {
             method,
-            url: StreamUrl { origin: self.origin().clone(), path }.to_url(),
+            url: self.stream_url(path).to_url(),
             video,
             audio,
             audio_index,
@@ -976,14 +990,22 @@ impl Jf<'_> {
     pub fn direct_play_url(&self, part_key: &str, session_key: &str) -> StreamUrl {
         let play_session_id = session(session_key).map(|s| s.play_session_id).unwrap_or_default();
         let path = with_play_session(part_key, &play_session_id);
-        StreamUrl { origin: self.origin().clone(), path: super::url::with_api_key(&path, &self.token()) }
+        self.stream_url(super::url::with_api_key(&path, &self.token()))
     }
 
     /// `GET /Playback/BitrateTest?Size=` — the payload Jellyfin clients time to choose
     /// `MaxStreamingBitrate` when the viewer leaves quality on Auto.
     pub fn bitrate_test_url(&self, bytes: usize) -> StreamUrl {
         let path = format!("/Playback/BitrateTest?Size={bytes}");
-        StreamUrl { origin: self.origin().clone(), path: super::url::with_api_key(&path, &self.token()) }
+        self.stream_url(super::url::with_api_key(&path, &self.token()))
+    }
+
+    /// A media target for a server path — one this app built or one the server answered (a
+    /// `TranscodingUrl`, which may or may not carry the mount): the authority's root and the path
+    /// under the server's mount ([`Origin::api`]), mounted exactly once.
+    fn stream_url(&self, path: String) -> StreamUrl {
+        let origin = self.origin();
+        StreamUrl { origin: origin.root(), path: origin.api(origin.relative(&path)) }
     }
 
     /// End the server's encoder for `session` — the one a seek, a track switch or a quality change
@@ -1169,6 +1191,25 @@ pub struct LanguagePrefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #52: a server mounted at `/jellyfin` gets every media URL under the mount, once —
+    /// whether the path is one this app built or a `TranscodingUrl` that already carried it —
+    /// and the target's origin is the authority's root, so it compares equal to one parsed back
+    /// out of the URL (the HLS same-origin check).
+    #[test]
+    fn media_urls_of_a_mounted_server_carry_the_mount_once() {
+        let origin = crate::catalog::Origin::parse_server("http://192.0.2.7:8096/jellyfin").unwrap();
+        let c = crate::catalog::unregistered_client(origin, "tok", "cid");
+        let j = Jf::new(&c);
+        let built = j.bitrate_test_url(16);
+        assert_eq!(built.to_url(), "http://192.0.2.7:8096/jellyfin/Playback/BitrateTest?Size=16&ApiKey=tok");
+        assert_eq!(built.origin.mount(), "");
+        assert_eq!(crate::catalog::Origin::parse(&built.to_url()), Some(built.origin.clone()));
+        let answered = j.stream_url("/jellyfin/videos/abc/master.m3u8?x=1".into());
+        assert_eq!(answered.path, "/jellyfin/videos/abc/master.m3u8?x=1");
+        let bare = j.stream_url("/videos/abc/master.m3u8?x=1".into());
+        assert_eq!(bare.path, "/jellyfin/videos/abc/master.m3u8?x=1");
+    }
 
     fn device() -> nj_platform::devcaps::Caps {
         let mut c = nj_platform::devcaps::Caps::assumed();

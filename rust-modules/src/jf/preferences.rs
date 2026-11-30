@@ -205,7 +205,7 @@ impl PreferenceRequest {
         if !self.is_current() { return Err(PreferenceError::Stale); }
         let client = crate::catalog::client_opt().ok_or(PreferenceError::Unavailable)?;
         let jf = client.jf().ok_or(PreferenceError::Unavailable)?;
-        if jf.origin().base() != self.server { return Err(PreferenceError::Stale); }
+        if jf.origin().server_url() != self.server { return Err(PreferenceError::Stale); }
         let mut send = |method: Method, path: &str, body: Option<&[u8]>| {
             jf.reply(path, method, body).map(|r| (r.status, r.body))
         };

@@ -1,5 +1,6 @@
-//! **Where a server is, as one value: scheme + host + port.** The type every layer passes around
-//! instead of a bare `(host, port)` pair.
+//! **Where a server is, as one value: scheme + host + port**, plus the path its API is mounted at
+//! when that is not the root ([`Origin::mount`]). The type every layer passes around instead of a
+//! bare `(host, port)` pair.
 //!
 //! **This file lives in the transport and the Plex layer re-exports it.** The transport has to read
 //! these values itself — [`crate::stream`]'s redirect follower walks `Origin`s hop by hop, and
@@ -125,8 +126,8 @@ pub fn dial_port(p: i64) -> Option<i32> {
     (1..=65535).contains(&p).then_some(p as i32)
 }
 
-/// **One server's address, completely.** Scheme, host and port — no path, no query, no trailing
-/// slash. See the module doc for the bracket invariant on [`Origin::host`] vs [`Origin::authority`].
+/// **One server's address, completely.** Scheme, host and port, and the mount its API lives under
+/// (`""` at the root) — no query, no trailing slash. See the module doc for the bracket invariant on [`Origin::host`] vs [`Origin::authority`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
     scheme: Scheme,
@@ -141,6 +142,16 @@ pub struct Origin {
     /// total by design and gated by `Session::can_go_local` instead (its doc says why). The
     /// narrowing lives in [`dial_port`] and at the gates, not in this field.
     port: i32,
+    /// **Where the server's API is mounted under this authority** — `""` at the root (every PMS,
+    /// and a Jellyfin answering at `/`), `/jellyfin` for one behind a reverse proxy's path or a
+    /// service that only serves it there (AIOStreams, issue #52). Normalized by [`normalize_mount`]:
+    /// empty or a leading `/` with no trailing one.
+    ///
+    /// Part of the origin's identity, because two servers can share an authority at different
+    /// mounts. NOT part of [`Origin::base`], which stays the authority's root so that every URL
+    /// rebuilt from a full one (a redirect hop, an HLS segment, [`split`]) keeps the path it was
+    /// given. What a server-relative API path becomes on the wire is [`Origin::api`].
+    mount: String,
 }
 
 impl Origin {
@@ -153,7 +164,58 @@ impl Origin {
             scheme,
             host: unbracket(host).to_owned(),
             port,
+            mount: String::new(),
         }
+    }
+
+    /// This origin with its API mounted at `path` — the path part of a server URL a person typed,
+    /// normalized ([`normalize_mount`]). `None` when the path cannot be a mount.
+    pub fn with_mount(mut self, path: &str) -> Option<Origin> {
+        self.mount = normalize_mount(path)?;
+        Some(self)
+    }
+
+    /// The same authority at its root: what a URL that already carries the whole path is joined to.
+    pub fn root(&self) -> Origin {
+        Origin { mount: String::new(), ..self.clone() }
+    }
+
+    /// Where the server's API is mounted, `""` at the root. See the field.
+    pub fn mount(&self) -> &str {
+        &self.mount
+    }
+
+    /// **The request target for a server-relative API path** — `/System/Info/Public` becomes
+    /// `/jellyfin/System/Info/Public` under a `/jellyfin` mount and stays as it was at the root.
+    /// Every place a Jellyfin path leaves for the wire goes through here.
+    pub fn api(&self, path: &str) -> String {
+        format!("{}{path}", self.mount)
+    }
+
+    /// A path the SERVER handed back (a `TranscodingUrl`, a subtitle's `DeliveryUrl`) made
+    /// server-relative: its mount removed when it already carries it, ASCII case-insensitively, as
+    /// path routing on these servers is. A server may answer either spelling, so a path goes
+    /// through here before [`Origin::api`] and is never mounted twice.
+    pub fn relative<'a>(&self, path: &'a str) -> &'a str {
+        let m = self.mount.len();
+        match path.get(..m) {
+            Some(head) if m > 0 && head.eq_ignore_ascii_case(&self.mount) && matches!(path.as_bytes().get(m), None | Some(b'/' | b'?')) => &path[m..],
+            _ => path,
+        }
+    }
+
+    /// `"{scheme}://{authority}{mount}"` — the server's own URL, and the form a sign-in is stored
+    /// under. Identical to [`Origin::base`] at the root, so a record written before mounts existed
+    /// reads back unchanged; [`Origin::parse_server`] is its inverse.
+    pub fn server_url(&self) -> String {
+        format!("{}{}", self.base(), self.mount)
+    }
+
+    /// [`Origin::parse`] keeping the URL's path as the mount ([`normalize_mount`]) — for a server
+    /// URL (a typed address, a stored sign-in), never for a resource URL, whose path is the
+    /// resource and not where the server lives.
+    pub fn parse_server(url: &str) -> Option<Origin> {
+        Origin::parse(url)?.with_mount(Parts::of(url).path)
     }
 
     /// The **plaintext** constructor, named so that it is greppable.
@@ -254,15 +316,37 @@ impl Origin {
     /// thing it was armed to test is worse than no instrument. Printing the authority for both
     /// would make an https run byte-identical to an http one.
     ///
-    /// It carries no path, no query and no token — the same redaction the address-only lines it
-    /// replaces already observed.
+    /// It carries the mount but no request path, no query and no token — the same redaction the
+    /// address-only lines it replaces already observed.
     pub fn log_form(&self) -> String {
-        if self.scheme == Scheme::Http {
-            self.authority()
-        } else {
-            self.base()
+        let at = if self.scheme == Scheme::Http { self.authority() } else { self.base() };
+        format!("{at}{}", self.mount)
+    }
+}
+
+/// **The mount a server URL's path names**, normalized: `""` at the root, otherwise a leading `/`
+/// and no trailing one. Query and fragment are dropped, and so is a trailing `/web` segment and
+/// everything after it — that is Jellyfin's own web client, the page a person most often copies
+/// the address from (`https://host/jellyfin/web/#/home.html` mounts at `/jellyfin`). `None` for
+/// a path that cannot be one: whitespace or a control character, a `.` or `..` segment, or a
+/// `%` that does not start an escape.
+pub fn normalize_mount(path: &str) -> Option<String> {
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let mut segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if let Some(i) = segments.iter().position(|s| s.eq_ignore_ascii_case("web")) {
+        segments.truncate(i);
+    }
+    let escape_ok = |s: &str| {
+        let b = s.as_bytes();
+        let hex = |i: usize| b.get(i).is_some_and(u8::is_ascii_hexdigit);
+        b.iter().enumerate().all(|(i, &c)| c != b'%' || (hex(i + 1) && hex(i + 2)))
+    };
+    for s in &segments {
+        if *s == "." || *s == ".." || s.chars().any(|c| c.is_whitespace() || c.is_control()) || !escape_ok(s) {
+            return None;
         }
     }
+    Some(segments.iter().map(|s| format!("/{s}")).collect())
 }
 
 /// Split a URL into its origin and the rest of it (path + query, `""` when there is none).
@@ -868,5 +952,56 @@ mod tests {
         ] {
             assert_eq!(plex_direct_literal(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_server_url_keeps_its_mount_and_a_resource_url_does_not() {
+        let o = Origin::parse_server("https://aio.example.com/jellyfin").unwrap();
+        assert_eq!(o.mount(), "/jellyfin");
+        assert_eq!(o.base(), "https://aio.example.com:32400", "base() stays the authority's root");
+        assert_eq!(o.api("/System/Info/Public"), "/jellyfin/System/Info/Public");
+        assert_eq!(o.server_url(), "https://aio.example.com:32400/jellyfin");
+        assert_eq!(Origin::parse_server(&o.server_url()), Some(o.clone()), "server_url round-trips");
+        assert_eq!(o.root().mount(), "");
+        assert_ne!(o, o.root(), "two mounts on one authority are two servers");
+
+        let plain = Origin::parse("https://aio.example.com/jellyfin").unwrap();
+        assert_eq!(plain.mount(), "", "parse() reads an origin; the path is the resource's");
+        let root = Origin::parse_server("http://10.0.0.2:8096").unwrap();
+        assert_eq!(root.server_url(), "http://10.0.0.2:8096", "a root server is stored as before");
+        assert_eq!(root.api("/Items"), "/Items");
+    }
+
+    #[test]
+    fn a_server_answered_path_is_mounted_once() {
+        let o = Origin::parse_server("http://192.0.2.1:8096/jellyfin").unwrap();
+        assert_eq!(o.relative("/jellyfin/videos/1/master.m3u8?a=1"), "/videos/1/master.m3u8?a=1");
+        assert_eq!(o.relative("/JellyFin/Videos/1/stream"), "/Videos/1/stream");
+        assert_eq!(o.relative("/videos/1/stream"), "/videos/1/stream");
+        assert_eq!(o.relative("/jellyfinx/Items"), "/jellyfinx/Items", "a longer segment is not the mount");
+        assert_eq!(o.root().relative("/jellyfin/Items"), "/jellyfin/Items", "a root server keeps every path");
+    }
+
+    #[test]
+    fn a_mount_is_normalized_and_the_web_client_path_is_not_one() {
+        let m = |p: &str| normalize_mount(p);
+        assert_eq!(m(""), Some(String::new()));
+        assert_eq!(m("/"), Some(String::new()));
+        assert_eq!(m("/jellyfin/"), Some("/jellyfin".into()));
+        assert_eq!(m("//a//b/"), Some("/a/b".into()));
+        assert_eq!(m("/jellyfin?x=1#y"), Some("/jellyfin".into()));
+        assert_eq!(m("/web/index.html#!/home.html"), Some(String::new()));
+        assert_eq!(m("/jellyfin/web/#/home"), Some("/jellyfin".into()));
+        assert_eq!(m("/Jelly%20fin"), Some("/Jelly%20fin".into()));
+        assert_eq!(m("/a/../b"), None);
+        assert_eq!(m("/a b"), None);
+        assert_eq!(m("/100%"), None);
+        assert_eq!(m("/%2"), None);
+    }
+
+    #[test]
+    fn the_log_names_the_mount() {
+        let o = Origin::parse_server("http://192.0.2.1:8096/jellyfin").unwrap();
+        assert_eq!(o.log_form(), "192.0.2.1:8096/jellyfin");
     }
 }

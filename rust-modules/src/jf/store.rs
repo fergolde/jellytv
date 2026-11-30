@@ -54,7 +54,8 @@ pub struct DeckHide {
 pub struct Stored {
     #[serde(default)]
     pub version: u32,
-    /// `Origin::base()` of the server — scheme, host and port, never a path.
+    /// `Origin::server_url()` of the server — scheme, host and port, and the path its API is
+    /// mounted at when it is not the root (`https://host/jellyfin`, issue #52).
     pub server: String,
     pub token: String,
     pub user_id: String,
@@ -89,7 +90,7 @@ impl Stored {
     pub fn new(origin: &Origin, s: &SignedIn) -> Self {
         Self {
             version: VERSION,
-            server: origin.base(),
+            server: origin.server_url(),
             token: s.token.clone(),
             user_id: s.user_id.clone(),
             user_name: s.user_name.clone(),
@@ -108,7 +109,7 @@ impl Stored {
     }
 
     pub fn origin(&self) -> Option<Origin> {
-        Origin::parse(&self.server)
+        Origin::parse_server(&self.server)
     }
 
     pub fn seat(&self) -> Seat {
@@ -141,7 +142,7 @@ impl Stored {
 /// signs anyone in. Kept after a sign-out for the sign-in screen's *Recent* row.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentServer {
-    /// `Origin::base()` of the server.
+    /// `Origin::server_url()` of the server.
     pub server: String,
     #[serde(default)]
     pub server_id: String,
@@ -155,7 +156,7 @@ impl RecentServer {
     }
 
     pub fn origin(&self) -> Option<Origin> {
-        Origin::parse(&self.server)
+        Origin::parse_server(&self.server)
     }
 }
 
@@ -166,7 +167,7 @@ impl RecentServer {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaintextAllow {
     pub server_id: String,
-    /// `Origin::base()` of the plaintext origin.
+    /// `Origin::server_url()` of the plaintext origin.
     pub server: String,
     #[serde(default)]
     pub server_name: String,
@@ -337,7 +338,7 @@ impl Roster {
             .and_then(|p| serde_json::from_value::<Vec<PlaintextAllow>>(p.clone()).ok())
             .unwrap_or_default()
             .into_iter()
-            .filter(|p| !p.server_id.is_empty() && Origin::parse(&p.server).is_some())
+            .filter(|p| !p.server_id.is_empty() && Origin::parse_server(&p.server).is_some())
             .collect();
         if users.is_empty() && recent.is_none() && plaintext.is_empty() {
             return None;
@@ -380,13 +381,13 @@ pub fn recent_server() -> Option<RecentServer> {
 
 /// The person's answer about the server `server_id` (normalized) at `origin`, if they gave one.
 pub fn plaintext_choice(server_id: &str, origin: &Origin) -> Option<bool> {
-    let base = origin.base();
+    let base = origin.server_url();
     with_roster(|r| r.plaintext.iter().find(|p| p.server_id == server_id && p.server == base).map(|p| p.allowed))
 }
 
 /// Record the person's answer about `server_id` at `origin`. Memory only; [`persist`] writes it.
 pub fn set_plaintext(server_id: &str, server_name: &str, origin: &Origin, allowed: bool) {
-    let base = origin.base();
+    let base = origin.server_url();
     with_roster(|r| {
         r.plaintext.retain(|p| !(p.server_id == server_id && p.server == base));
         r.plaintext.push(PlaintextAllow { server_id: server_id.to_owned(), server: base, server_name: server_name.to_owned(), allowed });
@@ -542,6 +543,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// Issue #52: a server mounted under a path is stored with it and comes back with it, and
+    /// its *Recent* row names it the same way.
+    #[test]
+    fn a_saved_sign_in_keeps_the_servers_mount() {
+        let origin = Origin::parse_server("https://aio.example.com:443/jellyfin").unwrap();
+        let s = Stored::new(&origin, &signed_in());
+        assert_eq!(s.server, "https://aio.example.com:443/jellyfin");
+        let back: Stored = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        assert_eq!(back.origin(), Some(origin.clone()));
+        assert_eq!(RecentServer::of(&back).origin(), Some(origin));
     }
 
     #[test]

@@ -38,7 +38,7 @@ fn table() -> &'static Mutex<HashMap<String, Seat>> {
 }
 
 fn key(origin: &Origin) -> String {
-    origin.base().to_ascii_lowercase()
+    origin.server_url().to_ascii_lowercase()
 }
 
 /// Mark `origin` as a Jellyfin server. Idempotent; keeps what was already learned.

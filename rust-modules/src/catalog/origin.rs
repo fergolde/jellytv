@@ -10,7 +10,7 @@
 //! What stays is [`CredentialPolicy`]: whether a credential may ride an origin is a Plex decision
 //! (`super::grant` holds the live half), and it only READS an [`Origin`].
 
-pub use nj_net::net::origin::{plex_direct_literal, split, url_host, Origin, ResolvePin, Scheme};
+pub use nj_net::net::origin::{normalize_mount, plex_direct_literal, split, url_host, Origin, ResolvePin, Scheme};
 
 /// **The build's half of "may a credential ride this origin".** The question itself has ONE
 /// answer, `super::grant::credential_allowed` (or `grant::allowed_under` in a pure function that

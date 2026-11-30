@@ -714,7 +714,7 @@ impl Client {
         let headers: Vec<&str> = owned.iter().map(String::as_str).collect();
         match http::request_bulk(
             &self.origin,
-            path_with_token,
+            &self.origin.api(path_with_token),
             Method::Get,
             &headers,
             self.resolve_pin.as_ref(),
@@ -846,7 +846,7 @@ impl Client {
     /// Optional Jellyfin images/metadata: a bounded read under the ordinary credential policy.
     pub(crate) fn jf_preview_get(&self, path: &str, headers: &[&str], max: usize) -> ArtFetch {
         if !self.may_send() { return ArtFetch::NoResponse; }
-        match http::request_probe(&self.origin, path, Method::Get, headers, max, 3, self.resolve_pin.as_ref()) {
+        match http::request_probe(&self.origin, &self.origin.api(path), Method::Get, headers, max, 3, self.resolve_pin.as_ref()) {
             Ok(r) if r.ok() => ArtFetch::Bytes(r.body),
             Ok(r) => ArtFetch::Status(r.status),
             Err(_) => ArtFetch::NoResponse,
@@ -864,7 +864,7 @@ impl Client {
         body: Option<&[u8]>,
     ) -> Option<http::Reply> {
         if !self.may_send() { return None; }
-        http::request_with_body(&self.origin, path, method, headers, body.unwrap_or(&[]), self.resolve_pin.as_ref())
+        http::request_with_body(&self.origin, &self.origin.api(path), method, headers, body.unwrap_or(&[]), self.resolve_pin.as_ref())
     }
 }
 

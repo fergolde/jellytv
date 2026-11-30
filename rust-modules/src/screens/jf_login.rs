@@ -245,7 +245,7 @@ impl JfLoginScreen {
     pub(crate) fn adding_user(entry: EntryId, instance: InstanceId, opening: Opening) -> Self {
         let mut s = Self::new(entry, instance);
         if let Opening::SignInAgain { server, server_name, id, name } = opening {
-            if let Some(origin) = Origin::parse(&server) {
+            if let Some(origin) = Origin::parse_server(&server) {
                 s.server_name = if server_name.trim().is_empty() { origin.host().to_owned() } else { server_name };
                 s.origin = Some(origin);
                 s.adding = true;
@@ -277,8 +277,11 @@ impl JfLoginScreen {
         let recent = crate::jf::store::recent_server().and_then(|stored| {
             let origin = stored.origin()?;
             let host = origin.host();
-            let address =
-                if host.contains(':') { format!("[{host}]:{}", origin.port()) } else { format!("{host}:{}", origin.port()) };
+            let address = if host.contains(':') {
+                format!("[{host}]:{}{}", origin.port(), origin.mount())
+            } else {
+                format!("{host}:{}{}", origin.port(), origin.mount())
+            };
             let name = if stored.server_name.trim().is_empty() { address.clone() } else { stored.server_name.clone() };
             Some(Recent { name, address })
         });
@@ -628,7 +631,7 @@ impl JfLoginScreen {
             JfAuthReply::People(Ok(listed)) => {
                 self.busy = None;
                 let roster = crate::jf::store::roster();
-                let origin = self.origin.as_ref().map(|o| o.base()).unwrap_or_default();
+                let origin = self.origin.as_ref().map(|o| o.server_url()).unwrap_or_default();
                 let people: Vec<Person> = listed
                     .into_iter()
                     .map(|u| {

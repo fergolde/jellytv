@@ -4,7 +4,8 @@
 //! a person at a television types `192.168.1.20` or `jellyfin.example.com` far more often than a
 //! whole URL. So a missing scheme or port becomes a short list instead of one guess: Jellyfin's own
 //! ports (8096 plaintext, 8920 TLS) and the reverse-proxy ones (80, 443), the likely one first — a
-//! LAN address is usually the bare server, a domain name usually sits behind https.
+//! LAN address is usually the bare server, a domain name usually sits behind https. A path after
+//! the address is where the server's API is mounted (`Origin::mount`), and every guess keeps it.
 use crate::catalog::{Origin, Scheme};
 
 /// The origins `input` may name, best guess first. Empty when it cannot be an address at all.
@@ -19,6 +20,9 @@ pub fn candidates(input: &str) -> Vec<Origin> {
         None => (None, s),
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // What follows the authority is where the API is mounted (`https://host/jellyfin`, issue
+    // #52), `""` for none; a path that cannot be a mount is not an address.
+    let Some(mount) = crate::catalog::origin::normalize_mount(&rest[authority.len()..]) else { return Vec::new() };
     let authority = authority.rsplit('@').next().unwrap_or("");
     let Some((host, port)) = split_host_port(authority) else { return Vec::new() };
     if host.is_empty() || host.chars().any(|c| c.is_whitespace()) {
@@ -37,8 +41,8 @@ pub fn candidates(input: &str) -> Vec<Origin> {
     };
     tries
         .into_iter()
-        .map(|(tls, port)| {
-            Origin::new(if tls { Scheme::Https } else { Scheme::Http }, host, port)
+        .filter_map(|(tls, port)| {
+            Origin::new(if tls { Scheme::Https } else { Scheme::Http }, host, port).with_mount(&mount)
         })
         .collect()
 }
@@ -119,6 +123,17 @@ mod tests {
     fn v6_literals_keep_their_brackets_out_of_the_host() {
         assert_eq!(bases("http://[fd00::2]:8096"), ["http://[fd00::2]:8096"]);
         assert_eq!(bases("fd00::2")[0], "http://[fd00::2]:8096");
+    }
+
+    /// Issue #52: the path after the address is where the API lives, for every guess; the web
+    /// client's own page is not a mount, and a path that cannot be one is not an address.
+    #[test]
+    fn a_path_after_the_address_is_the_mount_of_every_guess() {
+        let urls = |s: &str| candidates(s).iter().map(Origin::server_url).collect::<Vec<_>>();
+        assert_eq!(urls("https://aio.example.com/jellyfin"), ["https://aio.example.com:443/jellyfin", "https://aio.example.com:8920/jellyfin"]);
+        assert_eq!(urls("192.168.1.20:8096/jf/")[0], "http://192.168.1.20:8096/jf");
+        assert_eq!(urls("http://10.0.0.2:8096/web/index.html#!/home.html"), ["http://10.0.0.2:8096"]);
+        assert!(candidates("http://10.0.0.2:8096/a/../b").is_empty());
     }
 
     #[test]
