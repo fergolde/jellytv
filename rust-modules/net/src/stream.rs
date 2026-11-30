@@ -641,6 +641,19 @@ fn can_reuse(hs: &HttpStream, host: &str, port: c_int) -> bool {
 /// `body_done` is set in both cases so a closed Connection: close response is not mistaken for
 /// an incomplete transfer (and a mid-body close, which never reaches here, is not mistaken for
 /// done).
+/// How much of a `want`-byte read the body still allows, given `left` bytes still owed (64-bit,
+/// as `Content-Length` is). Bounded in 64 bits before narrowing: `usize` is 32 bits on the
+/// television, so `left as usize` keeps only the low 32 bits of a remainder past 4 GiB and ended
+/// a healthy body where a multiple of 4 GiB was still to come (issue #36: direct play of any file
+/// over 4 GiB stopped at `size mod 2^32`, and every reopen there read an empty body).
+fn body_bytes_left(left: i64, want: usize) -> usize {
+    if left <= 0 {
+        0
+    } else {
+        usize::try_from(left).map_or(want, |left| left.min(want))
+    }
+}
+
 unsafe fn finish_body(hs: &mut HttpStream) {
     hs.body_done = 1;
     if hs.keep_alive == 0 || hs.fd() < 0 {
@@ -1848,12 +1861,12 @@ pub fn http_read_until(
         }
         let mut n = n;
         if hs.content_length >= 0 {
-            let remain = (hs.content_length - hs.consumed).max(0) as usize;
+            let remain = body_bytes_left(hs.content_length - hs.consumed, n);
             if remain == 0 {
                 finish_body(hs);
                 return 0;
             }
-            n = n.min(remain);
+            n = remain;
         }
         // serve buffered body first
         if (hs.bpos as usize) < (hs.blen as usize) {
@@ -2177,9 +2190,9 @@ pub fn http_drain_available(hs: *mut HttpStream, dst: &mut [u8]) -> c_int {
             }
         }
         let remain = if hs.chunked != 0 {
-            hs.chunk_left.max(0) as usize
+            body_bytes_left(hs.chunk_left, dst.len())
         } else if hs.content_length >= 0 {
-            (hs.content_length - hs.consumed).max(0) as usize
+            body_bytes_left(hs.content_length - hs.consumed, dst.len())
         } else {
             dst.len()
         };

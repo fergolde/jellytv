@@ -364,3 +364,71 @@ fn a_connection_that_never_answers_leaves_no_status_rather_than_a_code() {
     assert_eq!(hs_status(&*hs), 0, "a refused connection must not wear a status");
     http_close(&mut *hs);
 }
+
+/// A `Content-Length` 8 GiB past what has arrived: on a 32-bit target (the television)
+/// `usize` drops everything above bit 31, so a reader that narrows the bytes left in the body
+/// before bounding a read sees 5 here and ends a healthy body after 5 bytes. That was issue #36:
+/// direct play of a large file stopped where exactly a multiple of 4 GiB was left
+/// (`9100342793 - 510408201 = 2^33`). The host's 64-bit `usize` cannot show the narrowing, so
+/// this test only bites on a 32-bit run (`tools/test-net-32bit.sh exceeds_32_bits`).
+const BEYOND_4_GIB: i64 = (1 << 33) + 5;
+
+fn beyond_4_gib_server(sent: usize) -> (u16, std::thread::JoinHandle<()>) {
+    let mut resp = format!("HTTP/1.1 206 Partial Content\r\nContent-Length: {BEYOND_4_GIB}\r\n\r\n")
+        .into_bytes();
+    resp.extend(std::iter::repeat_n(b'x', sent));
+    one_shot_server(resp)
+}
+
+#[test]
+fn http_read_does_not_end_a_body_whose_remainder_exceeds_32_bits() {
+    const SENT: usize = 64;
+    let (port, h) = beyond_4_gib_server(SENT);
+    let (mut hs, rv) = open_against(port);
+    assert_eq!(rv, 0);
+    assert_eq!(hs.content_length, BEYOND_4_GIB);
+    let mut got = 0usize;
+    let mut chunk = [0u8; 16];
+    loop {
+        let r = http_read(&mut *hs, chunk.as_mut_ptr(), chunk.len() as c_int);
+        if r <= 0 {
+            break;
+        }
+        got += r as usize;
+    }
+    assert_eq!(got, SENT, "every byte the server sent must be read");
+    assert!(
+        !http_body_done(&*hs),
+        "a body cut 8 GiB short is not a finished body"
+    );
+    http_close(&mut *hs);
+    h.join().unwrap();
+}
+
+#[test]
+fn http_drain_available_does_not_end_a_body_whose_remainder_exceeds_32_bits() {
+    const SENT: usize = 64;
+    let (port, h) = beyond_4_gib_server(SENT);
+    let (mut hs, rv) = open_against(port);
+    assert_eq!(rv, 0);
+    let mut got = 0usize;
+    let mut dst = [0u8; 16];
+    let give_up = Instant::now() + std::time::Duration::from_secs(5);
+    while got < SENT && !http_body_done(&*hs) && Instant::now() < give_up {
+        let n = http_drain_available(&mut *hs, &mut dst);
+        if n < 0 {
+            break;
+        }
+        if n == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        got += n.max(0) as usize;
+    }
+    assert_eq!(got, SENT, "every byte the server sent must be drained");
+    assert!(
+        !http_body_done(&*hs),
+        "a body cut 8 GiB short is not a finished body"
+    );
+    http_close(&mut *hs);
+    h.join().unwrap();
+}
