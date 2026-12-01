@@ -605,6 +605,55 @@ pub(crate) struct CurlSource {
     /// deliberately not poison: it is the correct response to a seek at or past EOF, and a later
     /// seek to a valid byte may recover.
     poisoned: bool,
+    /// When a transfer was last cancelled unfinished over HTTP/2 ([`left_backlog`]): libcurl keeps
+    /// that connection cached and would hand it to the next request, whose bytes then wait behind
+    /// what the server already queued for the cancelled stream. Requests for [`BUSY_FOR`] after it
+    /// dial fresh ([`dial_fresh`]). Upstream PlxNative #1289.
+    h2_busy_since: Option<std::time::Instant>,
+    /// The fresh dial has been logged since `h2_busy_since` was last set.
+    h2_busy_logged: bool,
+    /// The HTTP version the last detached transfer reported, for a transfer detached before its
+    /// own response line (whose handle has no version yet).
+    last_http_version: c_long,
+}
+
+/// `CURLINFO_HTTP_VERSION` (`CURLINFO_LONG + 46`, libcurl 7.50.0, below the 7.53.1 floor) and its
+/// HTTP/2 answer, `CURL_HTTP_VERSION_2_0`.
+const CURLINFO_HTTP_VERSION: c_int = 0x20_0000 + 46;
+const CURL_HTTP_VERSION_2_0: c_long = 3;
+/// `CURLOPT_FRESH_CONNECT` (`LONG + 74`, libcurl 7.7): this request dials a connection of its own.
+const CURLOPT_FRESH_CONNECT: c_int = 74;
+/// How long after a cancelled HTTP/2 transfer requests dial fresh. libcurl's connection cache
+/// bounds the busy connection's life; this bounds ours.
+const BUSY_FOR: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Did removing a transfer leave a backlog on a connection libcurl will reuse? Only an
+/// unfinished HTTP/2 one: HTTP/1.1 closes a connection whose transfer was removed unfinished (the
+/// next request dials anyway), a finished transfer queued nothing, and a key-mode handle forbade
+/// reuse ([`nj_net::net::keypin`]).
+fn left_backlog(version: c_long, finished_cleanly: bool, reuse_forbidden: bool) -> bool {
+    !finished_cleanly && !reuse_forbidden && version == CURL_HTTP_VERSION_2_0
+}
+
+/// A transfer that failed with one of these never had a connection to leave a backlog on.
+fn never_connected(rc: c_int) -> bool {
+    matches!(rc, 5 | 6 | 7 | 35 | 51 | 60 | 90)
+}
+
+/// Should a request made `now` dial fresh, given when a transfer was last cancelled over HTTP/2?
+fn dial_fresh(busy_since: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    busy_since.is_some_and(|since| now.saturating_duration_since(since) < BUSY_FOR)
+}
+
+/// The HTTP version `easy`'s transfer used, or 0 when libcurl does not say (no response yet, or
+/// a getinfo this libcurl refuses — which then never dials fresh).
+fn http_version(easy: *mut CURL) -> c_long {
+    if easy.is_null() {
+        return 0;
+    }
+    let mut v: c_long = 0;
+    let rc = unsafe { nj_net::net::curl_easy_getinfo_long(easy, CURLINFO_HTTP_VERSION, &mut v as *mut c_long) };
+    if rc == 0 { v } else { 0 }
 }
 
 impl CurlSource {
@@ -756,6 +805,9 @@ impl CurlSource {
             multi_failed: false,
             readable: false,
             poisoned: false,
+            h2_busy_since: None,
+            h2_busy_logged: false,
+            last_http_version: 0,
         });
         src.start_range_until(at, range_end, deadline, checkpoint)?;
         Ok(src)
@@ -1025,6 +1077,23 @@ impl CurlSource {
                     self.easy = std::ptr::null_mut();
                     self.free_resolve_list();
                     return Ok(Attempt::KeyRefused);
+                }
+            }
+            // A transfer this source cancelled over HTTP/2 left its bytes queued on the connection
+            // libcurl would reuse; a request behind them waits for all of them (upstream #1289).
+            // Key mode already dials fresh. A refused option leaves the request reusing, as before.
+            if self.key_pin.is_none() && dial_fresh(self.h2_busy_since, std::time::Instant::now()) {
+                let rc = nj_net::net::curl_easy_setopt_long(easy, CURLOPT_FRESH_CONNECT, 1);
+                if rc != 0 {
+                    crate::player::log(&format!(
+                        "curlio: libcurl refused CURLOPT_FRESH_CONNECT (rc={rc}); a busy HTTP/2 connection may be reused"
+                    ));
+                } else if !self.h2_busy_logged {
+                    self.h2_busy_logged = true;
+                    crate::player::log(&format!(
+                        "curlio: fresh connection (a cached HTTP/2 connection carries a cancelled stream; requests dial fresh for {}s)",
+                        BUSY_FOR.as_secs()
+                    ));
                 }
             }
             // We are on a worker thread; curl must not install signal handlers. This is also what
@@ -1319,6 +1388,16 @@ impl CurlSource {
     /// bounded leak is safer than freeing an easy that libcurl may still reference.
     fn stop(&mut self) {
         if !self.easy.is_null() {
+            let own = http_version(self.easy);
+            if own != 0 {
+                self.last_http_version = own;
+            }
+            let version = if own != 0 { own } else { self.last_http_version };
+            let connected = !(self.failed && never_connected(self.rc));
+            if connected && left_backlog(version, self.done && !self.failed, self.key_pin.is_some()) {
+                self.h2_busy_since = Some(std::time::Instant::now());
+                self.h2_busy_logged = false;
+            }
             unsafe {
                 let rc = curl_multi_remove_handle(self.multi, self.easy);
                 if rc != CURLM_OK {
@@ -2164,6 +2243,64 @@ mod tests {
             drop(src);
         });
         nj_net::net::resolve::clear();
+    }
+
+    /// Upstream #1289. Over HTTP/2 libcurl keeps the connection a seek cancelled its transfer on
+    /// and hands it to the seek's request, whose bytes then queue behind everything the server
+    /// had already sent for the cancelled stream (2.6-3.6 MB measured behind Traefik and nginx;
+    /// a seek 2-3x slower than over HTTP/1.1 on a TV). A seek that replaces an unfinished HTTP/2
+    /// transfer must dial a connection of its own: the fixture sees two.
+    #[test]
+    fn a_seek_off_an_unfinished_http2_transfer_dials_a_fresh_connection() {
+        use std::io::{BufRead, Write};
+        let Some(_g) = curl_gate() else { return };
+        const TOTAL: i64 = 10 * 1024 * 1024;
+        const SEEK: i64 = 4 * 1024 * 1024;
+        let mut peer = std::process::Command::new("python3")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/src/curlio_h2_seek_fixture.py"))
+            .args([TOTAL.to_string(), SEEK.to_string()])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("local Python/OpenSSL HTTP/2 fixture");
+        let mut out = std::io::BufReader::new(peer.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        let ready: serde_json::Value = serde_json::from_str(&line).expect("fixture startup");
+        nj_net::net::test_ca_bundle::set(ready["ca"].as_str());
+        let url = format!("https://127.0.0.1:{}/f.mkv", ready["port"].as_u64().unwrap());
+        let mut src = CurlSource::open_gated(&url, 0, true).expect("opens over HTTP/2");
+        let mut buf = [0u8; 4096];
+        let n = src.read(&mut buf);
+        assert!(n > 0, "read returned {n}");
+        assert!(buf[..n as usize].iter().enumerate().all(|(i, b)| *b == (i % 251) as u8));
+        assert!(src.seek(SEEK), "the seek lands");
+        let n = src.read(&mut buf);
+        assert!(n > 0, "read after the seek returned {n}");
+        assert_eq!(buf[0], (SEEK % 251) as u8, "the bytes are the seek target's");
+        drop(src);
+        nj_net::net::test_ca_bundle::set(None);
+        peer.stdin.take().unwrap().write_all(b"\n").unwrap();
+        line.clear();
+        out.read_line(&mut line).unwrap();
+        let _ = peer.wait();
+        let seen: serde_json::Value = serde_json::from_str(&line).expect("fixture summary");
+        assert_eq!(seen["requests"].as_array().map(Vec::len), Some(2), "{seen}");
+        assert_eq!(seen["connections"], 2, "the seek must not queue behind the cancelled stream: {seen}");
+    }
+
+    #[test]
+    fn only_an_unfinished_reusable_http2_transfer_leaves_a_backlog() {
+        assert!(left_backlog(CURL_HTTP_VERSION_2_0, false, false));
+        assert!(!left_backlog(CURL_HTTP_VERSION_2_0, true, false), "a finished transfer queued nothing");
+        assert!(!left_backlog(CURL_HTTP_VERSION_2_0, false, true), "key mode forbade reuse");
+        assert!(!left_backlog(2, false, false), "HTTP/1.1 closes the connection itself");
+        assert!(!left_backlog(0, false, false), "an unknown version never dials fresh");
+        assert!(never_connected(7) && never_connected(60) && !never_connected(18) && !never_connected(28));
+        let t0 = std::time::Instant::now();
+        assert!(!dial_fresh(None, t0));
+        assert!(dial_fresh(Some(t0), t0 + BUSY_FOR - std::time::Duration::from_millis(1)));
+        assert!(!dial_fresh(Some(t0), t0 + BUSY_FOR), "the window ends");
     }
 
     fn with_server(mode: RangeMode, body: impl FnOnce(u16, &AtomicUsize, &AtomicUsize)) {
