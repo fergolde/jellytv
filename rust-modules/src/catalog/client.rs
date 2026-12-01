@@ -709,10 +709,13 @@ impl Client {
             return ArtFetch::NoResponse;
         }
         // NOT `body_2xx`, for the same reason this method exists at all: that helper appends the
-        // token, and this path already ends in one.
+        // token, and this path already ends in one. `request_image`, not `request_bulk`: a server
+        // may answer artwork with a redirect to its public source (AIOStreams does by default),
+        // which this fetch follows — the token stays in this path's query on the first hop, and
+        // these headers carry no credential (`pms_headers` adds `X-Plex-Language` alone).
         let owned = pms_headers(&[]);
         let headers: Vec<&str> = owned.iter().map(String::as_str).collect();
-        match http::request_bulk(
+        match http::request_image(
             &self.origin,
             &self.origin.api(path_with_token),
             Method::Get,

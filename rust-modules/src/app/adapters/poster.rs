@@ -414,8 +414,9 @@ fn park_retry(s: &mut Pslot) {
 
 /// Does a failed fetch's outcome deserve another try? Transport failure and the statuses whose
 /// conditions can clear (401/403 after a re-point or token refresh, 408, 429 and 5xx) are
-/// transient. Other completed HTTP answers are final: retrying a redirect we deliberately do not
-/// follow, an unsupported method/media type, or a missing item can never change this request.
+/// transient. Other completed HTTP answers are final: retrying a redirect the fetch did not follow
+/// (`http::request_image` follows one over TLS; the plaintext arm never does), an unsupported
+/// method/media type, or a missing item can never change this request.
 /// Bytes that arrived but did not decode are the decoder's verdict and final too.
 fn is_transient(outcome: &crate::catalog::ArtFetch) -> bool {
     match outcome {

@@ -58,8 +58,13 @@
 //! every PMS path carries `X-Plex-Token` in its query string, so an automatic cross-origin follow
 //! would give libcurl permission to replay a token-bearing URL outside the origin we selected and
 //! verified. The plex.tv account wrappers also keep redirects off because their custom headers
-//! carry a token. Only the public, headerless QR-image fetch may follow one: at most five hops,
-//! HTTP(S) only, and never from HTTPS down to HTTP.
+//! carry a token. Only two fetches may follow one — at most five hops, HTTP(S) only, and never
+//! from HTTPS down to HTTP: the public, headerless QR-image fetch, and a server's artwork fetch
+//! ([`request_image`]). The artwork fetch carries its credential in the FIRST hop's query alone
+//! and sends no credential header (the art path's headers are `X-Plex-Language` only); libcurl
+//! follows by requesting the `Location` it was handed, so the token reaches only the origin we
+//! selected, and a redirect target — a Jellyfin server sending artwork on to its public source,
+//! which AIOStreams does by default — receives none. Its plaintext arm still never follows.
 //!
 //! **A short body is reported on one arm only.** `stream.rs` logs a line when a response ends
 //! before its `Content-Length` (`note_short_body` — the difference between "the JSON would not
@@ -148,8 +153,18 @@ pub(crate) const ACCEPT_JSON: &str = "Accept: application/json";
 enum BodyPolicy {
     Api,
     Bulk,
+    /// [`Bulk`](BodyPolicy::Bulk) timeouts for a server's artwork, which — on the TLS arm alone —
+    /// follows a redirect to the image's public source (module doc, *Redirects*).
+    Image,
     Probe { max: usize, timeout_s: i32, learn_pin: bool },
     Deadline { at: std::time::Instant },
+}
+
+/// Does a request under `policy` follow a redirect? Only a server's artwork does
+/// ([`BodyPolicy::Image`]): every other policy carries a credential a follow could replay or is
+/// a control-plane answer whose 3xx is a response, never an instruction (module doc, *Redirects*).
+fn follows_redirects(policy: BodyPolicy) -> bool {
+    matches!(policy, BodyPolicy::Image)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,6 +214,22 @@ pub(crate) fn request_bulk(
     pin: Option<&ResolvePin>,
 ) -> Option<Reply> {
     request_with(origin, path, method, headers, BodyPolicy::Bulk, pin, &[]).response()
+}
+
+/// **A server's artwork** — a `GET` with [`request_bulk`]'s timeouts that, on the TLS arm,
+/// follows a redirect to the image's public source (module doc, *Redirects*). A Jellyfin server
+/// may answer an image request with a `302` to where the artwork really lives (AIOStreams does by
+/// default, and only pipes the bytes itself for clients it knows cannot follow); every stock
+/// client follows it, and without this the poster store reads the `302` as a final failure. The
+/// credential stays in `path`'s query on the first hop; the plaintext arm still never follows.
+pub(crate) fn request_image(
+    origin: &Origin,
+    path: &str,
+    method: Method,
+    headers: &[&str],
+    pin: Option<&ResolvePin>,
+) -> Option<Reply> {
+    request_with(origin, path, method, headers, BodyPolicy::Image, pin, &[]).response()
 }
 
 /// [`request_bulk`] with a request BODY — the Jellyfin control plane, whose writes
@@ -569,11 +600,17 @@ fn plaintext(
             // ever extending `body` past the cap.
             let room = match body_policy {
                 BodyPolicy::Probe { max, .. } => max.saturating_sub(body.len()),
-                BodyPolicy::Api | BodyPolicy::Bulk | BodyPolicy::Deadline { .. } => chunk.len(),
+                BodyPolicy::Api
+                | BodyPolicy::Bulk
+                | BodyPolicy::Image
+                | BodyPolicy::Deadline { .. } => chunk.len(),
             };
             let want = match body_policy {
                 BodyPolicy::Probe { .. } => chunk.len().min(room.saturating_add(1)),
-                BodyPolicy::Api | BodyPolicy::Bulk | BodyPolicy::Deadline { .. } => chunk.len(),
+                BodyPolicy::Api
+                | BodyPolicy::Bulk
+                | BodyPolicy::Image
+                | BodyPolicy::Deadline { .. } => chunk.len(),
             };
             let (n, read_deadline_owner) = match body_policy {
                 BodyPolicy::Deadline { at } => {
@@ -695,7 +732,7 @@ fn tls(
         (matches!(method, Method::Post) || !request_body.is_empty()).then_some(request_body);
     let (timeouts, max_body, caller_owns_timeout) = match body_policy {
         BodyPolicy::Api => (nj_net::net::API, None, false),
-        BodyPolicy::Bulk => (nj_net::net::BULK, None, false),
+        BodyPolicy::Bulk | BodyPolicy::Image => (nj_net::net::BULK, None, false),
         BodyPolicy::Deadline { at } => {
             let now = std::time::Instant::now();
             if now >= at {
@@ -745,7 +782,10 @@ fn tls(
         ),
     };
     // PMS redirects are responses, never instructions: the path already carries a token. Keeping
-    // `FOLLOWLOCATION` off also makes the TLS arm's 3xx semantics match the plaintext arm.
+    // `FOLLOWLOCATION` off also makes the TLS arm's 3xx semantics match the plaintext arm. The one
+    // exception is a server's artwork, whose redirect leads to the image's public source and
+    // carries no credential (`follows_redirects`; `net` bounds it to five hops, HTTP(S) only,
+    // never HTTPS down to HTTP).
     let learn_pin = matches!(body_policy, BodyPolicy::Probe { learn_pin: true, .. });
     match nj_net::net::request_result_evidence(
         &url,
@@ -753,7 +793,7 @@ fn tls(
         method.as_str(),
         body,
         timeouts,
-        false,
+        follows_redirects(body_policy),
         max_body,
         resolve.as_deref(),
         learn_pin,
@@ -773,6 +813,19 @@ fn tls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a server's artwork follows a redirect. Every other policy either carries a credential
+    /// a follow could replay (the API, bulk reads and the Jellyfin control plane's bodies, which
+    /// send an `Authorization` header) or is a probe/deadline answer whose 3xx is a response — so
+    /// widening this set is a credential-boundary change, not a convenience (module doc, *Redirects*).
+    #[test]
+    fn only_artwork_follows_a_redirect() {
+        assert!(follows_redirects(BodyPolicy::Image));
+        assert!(!follows_redirects(BodyPolicy::Api));
+        assert!(!follows_redirects(BodyPolicy::Bulk));
+        assert!(!follows_redirects(BodyPolicy::Probe { max: 1, timeout_s: 1, learn_pin: false }));
+        assert!(!follows_redirects(BodyPolicy::Deadline { at: std::time::Instant::now() }));
+    }
 
     fn cross(deadline: std::time::Instant) {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
