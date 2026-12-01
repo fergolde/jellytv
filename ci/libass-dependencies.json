@@ -5,7 +5,11 @@
     "license": "FTL AND MIT AND Zlib",
     "archive": "freetype-2.15.0.tar.xz",
     "sha256": "93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5",
-    "url": "https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz"
+    "url": "https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz",
+    "mirrors": [
+      "https://download-mirror.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz",
+      "https://downloads.sourceforge.net/project/freetype/freetype2/2.15.0/freetype-2.15.0.tar.xz"
+    ]
   },
   {
     "id": "fribidi",

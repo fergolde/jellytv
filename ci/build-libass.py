@@ -39,15 +39,27 @@ def archive(dep, folder):
     # ARM and host builds share downloads, but never a partial pathname.
     fd, candidate = tempfile.mkstemp(prefix=target.name + '.', dir=folder)
     os.close(fd)
+    # The pinned URL first, then any mirrors. A host that is down or flaky — the
+    # main Savannah server 502/504s for stretches — falls through to the next,
+    # and the sha256 check makes every source byte-for-byte interchangeable, so a
+    # mirror can never introduce a different tarball.
+    urls = [dep['url'], *dep.get('mirrors', [])]
     try:
-        run(['curl', '-fL', '--retry', '3', '--connect-timeout', '30',
-             dep['url'], '-o', candidate])
-        if digest(Path(candidate)) != dep['sha256']:
-            raise ValueError('source checksum mismatch: ' + dep['archive'])
-        os.replace(candidate, target)
+        last = None
+        for url in urls:
+            try:
+                run(['curl', '-fL', '--retry', '3', '--connect-timeout', '30',
+                     url, '-o', candidate])
+            except subprocess.CalledProcessError as error:
+                last = error
+                continue
+            if digest(Path(candidate)) != dep['sha256']:
+                raise ValueError('source checksum mismatch: ' + dep['archive'])
+            os.replace(candidate, target)
+            return target
+        raise RuntimeError('every source URL failed for ' + dep['archive']) from last
     finally:
         Path(candidate).unlink(missing_ok=True)
-    return target
 
 
 def extract(path, folder):
