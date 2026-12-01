@@ -38,6 +38,7 @@
 #include <stddef.h>
 #include <string.h>   /* memset, in install only — NOT in the handler */
 #include <sys/resource.h>
+#include <sys/syscall.h>
 
 /* ---------------------------------------------------------------------------------------------
  * The tracer proper.
@@ -313,6 +314,13 @@ void nj_crash_install(int ev_fd, int cr_fd) {
        SEGV/ABRT/BUS/FPE/ILL/SYS/TRAP. capture.rs already dodges this per-call with MSG_NOSIGNAL
        ("SIGPIPE would kill the app", capture.rs); this covers every other socket in one line. */
     signal(SIGPIPE, SIG_IGN);
+
+    /* Bind two PLT slots now, in `main` and before any GL call: `syscall` and the `errno` accessor
+     * (a store, which the compiler cannot drop). src/access.c's interposed `access` reaches only
+     * these two, and `access` may be called from a signal handler, which must never be the first
+     * caller and run the lazy resolver. Nothing reads an `errno` set before this point. */
+    (void)syscall(SYS_getpid);
+    errno = 0;
 
 #ifndef NJ_DEBUG
     /* No core dumps in a shipping build — this is the other half of the re-raise above, and

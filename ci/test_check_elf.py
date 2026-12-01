@@ -43,7 +43,8 @@ def defaults():
         "readelf:-h": "Class: ELF32\nMachine: ARM\nFlags: soft-float\nType: EXEC\n",
         "readelf:-A": "Tag_CPU_arch: v7\n",
         "readelf:--dyn-syms": f"1: 00000000 16 FUNC GLOBAL DEFAULT 1 {HOOK}\n"
-                              "2: 00000010 64 FUNC GLOBAL DEFAULT 1 ioctl\n",
+                              "2: 00000010 64 FUNC GLOBAL DEFAULT 1 ioctl\n"
+                              "3: 00000050 96 FUNC GLOBAL DEFAULT 1 access\n",
         "readelf:-rW": "No relocations\n",
         "readelf:-l": "  LOAD 0x000000 0x00010000 0x00010000\n",
         "readelf:-n": "Build ID: " + "a" * 40 + "\n",
@@ -183,6 +184,21 @@ class ElfGateTests(unittest.TestCase):
                 result = self.run_gate(spec)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("ioctl hook", result.stdout)
+
+    def test_the_access_interposer_must_be_exported_defined_and_not_imported(self):
+        head = f"1: 00000000 16 FUNC GLOBAL DEFAULT 1 {HOOK}\n2: 00000010 64 FUNC GLOBAL DEFAULT 1 ioctl\n"
+        for rows, why in [(head, "missing"),
+                          (head + "3: 00000000 0 FUNC GLOBAL DEFAULT UND access@GLIBC_2.4 (2)\n", "only imported"),
+                          (head + "3: 00000050 96 FUNC GLOBAL DEFAULT 1 access\n"
+                                  "4: 00000000 0 FUNC GLOBAL DEFAULT UND access@GLIBC_2.4 (2)\n", "also imported"),
+                          (head + "3: 00000050 96 FUNC LOCAL DEFAULT 1 access\n", "not global"),
+                          (head + "3: 00000050 96 FUNC GLOBAL HIDDEN 1 access\n", "hidden")]:
+            with self.subTest(why):
+                spec = defaults()
+                spec["readelf:--dyn-syms"]["output"] = rows
+                result = self.run_gate(spec)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("access interposer", result.stdout)
 
     def test_early_forbidden_relocation_with_large_tail(self):
         spec = defaults()

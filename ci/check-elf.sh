@@ -76,6 +76,16 @@ awk '$4 == "FUNC" && $5 == "GLOBAL" && $6 == "DEFAULT" { ok=1 } END { exit !ok }
   || fail "ioctl hook is not a GLOBAL/DEFAULT .dynsym function"
 ok "ioctl hook exported GLOBAL/DEFAULT"
 
+echo "== libc access interposer =="
+# src/access.c answers the 2020 Realtek GPU driver's per-GL-call probes of four /tmp debug files
+# without a syscall. Same rule as ioctl: only an exported definition preempts libmali's PLT slot
+# (Makefile: ACCESS_INTERPOSER_LDFLAG). One defined row, FUNC GLOBAL DEFAULT, and no access@ import.
+ACCESS_ROWS=$(awk '$8 == "access" || index($8, "access@") == 1 { n++ } END { print n + 0 }' <<<"$DYN_SYMS")
+ACCESS_DEFINED=$(awk '$8 == "access" && $4 == "FUNC" && $5 == "GLOBAL" && $6 == "DEFAULT" && $7 != "UND" { n++ } END { print n + 0 }' <<<"$DYN_SYMS")
+[ "$ACCESS_ROWS" -eq 1 ] && [ "$ACCESS_DEFINED" -eq 1 ] \
+  || fail "access interposer: .dynsym must define access exactly once (FUNC GLOBAL DEFAULT) and import no access@..."
+ok "access exported GLOBAL/DEFAULT and not imported"
+
 echo "== crash-report identity =="
 # Two facts a Sentry crash report is built out of, and BOTH fail silently when wrong: a frame comes
 # back `symbolicatorStatus: "missing_symbol"` with no error attached, which is indistinguishable
