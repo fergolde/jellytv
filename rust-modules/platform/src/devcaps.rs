@@ -674,6 +674,23 @@ pub fn parse_gst_ranks(text: &str) -> std::collections::BTreeMap<String, i64> {
 /// Remove capabilities only. Missing ranks leave table evidence unchanged;
 /// positive ranks cannot add codecs. Force observes the same explicit exclusions.
 pub fn apply_audio_restrictions(caps: &mut Caps, codename: &str, conf: &str) {
+    apply_audio_restrictions_with(caps, codename, conf, false);
+}
+
+/// Is dts_restore_plus (github.com/josippapez/dts_restore_plus) active on this set? Its install
+/// binds its own `gstcool.conf` over LG's, adding `adecswitch` (its decoder switch, rank 320) to
+/// `[sw_decoder]`; LG's stock file never names that element. While it is active, its `dtsdec`
+/// decodes DTS (or passes it to a receiver) in LG's GStreamer pipeline even where LG ranks its own
+/// DTS decoders 0, as on the webOS 25 sets it targets (issue #50).
+pub fn dts_restore_active(conf: &str) -> bool {
+    parse_gst_ranks(conf).get("adecswitch").is_some_and(|&rank| rank > 0)
+}
+
+/// [`apply_audio_restrictions`], and with `trust_dts_restore` a DTS that LG ranks out is kept when
+/// [`dts_restore_active`] says dts_restore_plus supplies a decoder. Whether its decoder engages for
+/// this app's buffer-stream feed (rather than only LG's own player) is unverified, so the caller
+/// passes `true` only under the `dtsrestore` developer trigger until a tester confirms it.
+pub fn apply_audio_restrictions_with(caps: &mut Caps, codename: &str, conf: &str, trust_dts_restore: bool) {
     // Upstream #1034: C1 webOS 6.5.3, surround Opus stalls above ~1500-byte
     // packets; Vorbis is refused with type=18 num=200. No broader family claim.
     if codename.eq_ignore_ascii_case("kisscurl-koli") {
@@ -682,6 +699,7 @@ pub fn apply_audio_restrictions(caps: &mut Caps, codename: &str, conf: &str) {
         caps.opus_max_channels = caps.opus_max_channels.min(2);
     }
     let ranks = parse_gst_ranks(conf);
+    let restored_dts = trust_dts_restore && dts_restore_active(conf);
     for (codec, elements) in [
         ("aac", &["aac_audiodec", "avdec_aac", "faad"][..]),
         ("ac3", &["ac3_audiodec", "avdec_ac3"][..]),
@@ -690,6 +708,9 @@ pub fn apply_audio_restrictions(caps: &mut Caps, codename: &str, conf: &str) {
         ("opus", &["opus_audiodec", "opusdec", "avdec_opus"][..]),
         ("vorbis", &["vorbis_audiodec", "vorbisdec", "ivorbisdec"][..]),
     ] {
+        if codec == "dts" && restored_dts {
+            continue;
+        }
         let mut listed = elements.iter().filter_map(|e| ranks.get(*e)).peekable();
         if listed.peek().is_some() && listed.all(|&rank| rank <= 0) {
             caps.native_audio_limits.insert(codec.into(), 0);
@@ -918,7 +939,18 @@ pub fn probe() {
     };
     let mut caps = caps;
     let ranks = std::fs::read_to_string("/etc/gst/gstcool.conf").unwrap_or_default();
-    apply_audio_restrictions(&mut caps, &crate::tv::device::info().codename, &ranks);
+    let dts_restore = dts_restore_active(&ranks);
+    #[cfg(feature = "devtriggers")]
+    let trust_dts_restore = dts_restore && nj_base::devtrig::flag("dtsrestore");
+    #[cfg(not(feature = "devtriggers"))]
+    let trust_dts_restore = false;
+    if dts_restore {
+        nj_base::eventlog::log(&format!(
+            "devcaps: dts_restore_plus is active (adecswitch in gstcool.conf); its DTS decoder {}",
+            if trust_dts_restore { "is trusted for this run" } else { "is not used (unverified for buffer-stream playback)" }
+        ));
+    }
+    apply_audio_restrictions_with(&mut caps, &crate::tv::device::info().codename, &ranks, trust_dts_restore);
     if apply_dv_first_picture(&mut caps, &crate::tv::device::info().codename) {
         nj_base::eventlog::log("devcaps: dv-first-picture=idr (this firmware's Dolby Vision splitter takes only an IDR first)");
     }
@@ -1427,6 +1459,30 @@ mod tests {
             assert!(!apply_dv_first_picture(&mut c, codename), "{codename:?}");
             assert_eq!(c.dv_first_picture, DvFirstPicture::AnyIrap, "{codename:?}");
         }
+    }
+
+    /// Issue #50: dts_restore_plus binds a gstcool.conf with `adecswitch=320`. Its DTS decoder is
+    /// trusted only when the caller says so (the `dtsrestore` trigger), and never changes a set
+    /// whose own DTS decoder LG ranks in.
+    #[test]
+    fn dts_restore_plus_keeps_dts_only_when_trusted_and_only_where_lg_ranked_it_out() {
+        // LG's own lines on a webOS 25 set without DTS, and a C3 (webOS 11.2) that has it.
+        const NO_DTS: &str = "[rank]\ndts_audiodec=0\n[sw_decoder]\navdec_dca=0\n";
+        const C3: &str = "[rank]\ndts_audiodec=290\n[sw_decoder]\navdec_dca=0\n";
+        const RESTORED: &str = "[rank]\ndts_audiodec=0\n[sw_decoder]\navdec_dca=0\navdec_truehd=310\nadecswitch=320\n";
+        assert!(!dts_restore_active(NO_DTS) && !dts_restore_active(C3));
+        assert!(dts_restore_active(RESTORED));
+        assert!(!dts_restore_active("[sw_decoder]\nadecswitch=0\n"), "rank 0 is its kill switch");
+        let has_dts = |conf: &str, trust: bool| {
+            let mut caps = parse(REAL).unwrap();
+            apply_audio_restrictions_with(&mut caps, "unmeasured", conf, trust);
+            caps.audio_has("dts")
+        };
+        assert!(parse(REAL).unwrap().audio_has("dts"), "the fixture's table lists DTS");
+        assert!(!has_dts(NO_DTS, true), "no dts_restore_plus: LG's ranks stand");
+        assert!(has_dts(C3, false), "LG's own decoder: nothing to restore");
+        assert!(!has_dts(RESTORED, false), "untrusted: unchanged until a tester confirms it");
+        assert!(has_dts(RESTORED, true));
     }
 
     #[test]
