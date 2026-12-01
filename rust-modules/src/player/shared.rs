@@ -527,6 +527,10 @@ pub(crate) struct Shared {
     /// see `appkit::player_hud::busy_surface`. Monotone within a session (false→true only), which is
     /// what lets two readers in one frame sample it independently without disagreeing.
     pub seen_frame: AtomicBool,
+    /// The sink sent its displayed-frame counter this session (a zero count too), and how many
+    /// positive counts it sent: a Segment seek's landing evidence (`player::segment_landing`).
+    pub sink_counter_seen: AtomicBool,
+    pub sink_displayed_seq: AtomicU32,
     /// **The raw pts of the first audio AU the demuxer pushed since its last open or seek**.
     /// Written by `ff::demux` BEFORE that push, so the feed thread that pops the AU
     /// sees it. The audio lane uses it to tell the real start of a late audio track (an MKV
@@ -955,6 +959,8 @@ impl Shared {
             pres_fed: AtomicI64::new(0),
             frames: AtomicI32::new(0),
             seen_frame: AtomicBool::new(false),
+            sink_counter_seen: AtomicBool::new(false),
+            sink_displayed_seq: AtomicU32::new(0),
             first_audio_pts: AtomicI64::new(i64::MIN),
             load_completed: AtomicBool::new(false),
             media_id: Mutex::new(None),
@@ -1621,6 +1627,8 @@ impl Shared {
         // places (declaration, `new`, here): a reload that forgot the bit would silently suppress
         // the centred read-out for the rest of the app's life.
         self.seen_frame.store(false, Ordering::Relaxed);
+        self.sink_counter_seen.store(false, Ordering::Relaxed);
+        self.sink_displayed_seq.store(0, Ordering::Relaxed);
         self.first_audio_pts.store(i64::MIN, Ordering::Relaxed);
         self.load_completed.store(false, Ordering::Relaxed);
         // issue #74 D.1: both are only ever cleared by the loadCompleted arm that consumes them

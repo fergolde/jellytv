@@ -249,7 +249,10 @@ something.
   `native|segment|reload` wins): the demuxer is `av_seek_frame`d to the target, then on the first
   post-seek keyframe `feed_stream` re-anchors the pipeline — no reload/decoder re-init.
   `Segment` (webOS 4.x) is Kodi-style: pump `flush()`, then `setTimeToDecode` + `sendSegmentEvent`
-  through decompile-derived private offsets. `NativeSeek` (`VP_EXPORTED`, webOS 5+; issue #568) is
+  through decompile-derived private offsets. Some webOS 4 sets accept the flush, the segment and Play while the sink stays on the old
+  timeline, so a Segment seek stays unresolved past its Play (`segment_landing.rs`) until the
+  position moves onto the landed video (and, on a set that sends the displayed-frame counter, a
+  frame is counted); 4 s without that reloads once at the target. `NativeSeek` (`VP_EXPORTED`, webOS 5+; issue #568) is
   LG's PUBLIC `StarfishMediaAPIs::Seek(millis)` (`sink().seek`, `sf_seek_ms`): it flushes itself, so
   the pump does NOT `flush()` and nothing may flush after it (a `flush()` is a seek to 0 and re-creates
   the stale-segment stall); it re-anchors the segment AT the millis passed, so `feed_stream` feeds

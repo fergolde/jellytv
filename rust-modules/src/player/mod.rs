@@ -33,6 +33,7 @@ pub(crate) mod machine;
 pub(crate) mod native_stall; // the pre-picture watchdog for a swallowed native surround Opus feed
 pub(crate) mod playurl; // the `nativejelly-playurl` dev trigger: a stream and its Load declaration, parsed beside the engine that acts on it
 pub(crate) mod preview;
+pub(crate) mod segment_landing; // has a webOS 4 Segment seek reached the picture? (pure machine; the pump runs it)
 pub(crate) mod release; // the native object's off-frame release lifecycle (pure machine); `engine` runs it
 #[cfg(all(not(feature = "hostsim"), not(test)))]
 pub(crate) mod ffi;
@@ -2306,7 +2307,15 @@ fn sf_on_event_inner(ty: c_int, num: i64, s: *const c_char, scope: shared::Event
         // 46/47 on this set are 48/49 on a webOS 5+ set. The harness reads THIS line, never
         // the raw type.
         match sink_counter_kind(ty, nj_platform::tv::device::info().major) {
-            Some(SinkCounter::Displayed) => log(&format!("sink: displayed={num} (type={ty})")),
+            Some(SinkCounter::Displayed) => {
+                // A Segment seek's landing reads these (`segment_landing`): a session whose sink
+                // sends the counter must count a frame after the seek's Play.
+                SHARED.sink_counter_seen.store(true, Relaxed);
+                if num > 0 {
+                    SHARED.sink_displayed_seq.fetch_add(1, std::sync::atomic::Ordering::Release);
+                }
+                log(&format!("sink: displayed={num} (type={ty})"))
+            }
             Some(SinkCounter::Dropped) => log(&format!("sink: dropped={num} (type={ty})")),
             None => {}
         }

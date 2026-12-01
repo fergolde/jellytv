@@ -214,6 +214,8 @@ pub(crate) struct Engine {
     // gap is what makes video "fast-forward" to catch the audio clock on resume). feed_stream
     // fires Play once max_fed_pts reaches PRIME_NS.
     pub prime_play: bool,
+    /// A Segment seek (webOS 4) not yet proven to have reached the panel (`player::segment_landing`).
+    pub segment_landing: Option<super::segment_landing::Landing>,
     // Two-lane feed (Kodi m_messageQueueVideo/Audio): the demuxer routes es=1 video to aq_video
     // and es=2 audio to aq_audio; each lane is fed independently so a video BufferFull can't stall
     // the audio lane (the audioSync master clock). Both are allocated for a stream. (None only
@@ -1968,6 +1970,7 @@ fn start_bufferfeed_inner(
         feed_pace: FeedPace::default(),
         seek_base_pts: 0,
         prime_play: false,
+        segment_landing: None,
         aq_video: aqv_box,
         aq_audio: aqa_box,
         native_stall: super::native_stall::Watch::new(),
@@ -2927,6 +2930,17 @@ fn hls_candidate_snapshot_stable(start: u64, end: u64) -> bool {
 /// viewer Resume from a queued stream are the same pipeline boundary: Starfish is already Paused,
 /// accepted media may remain ahead of the presented tail, and both application queues may continue
 /// the same validated timeline behind it.
+/// What a Segment seek's landing reads this frame (`player::segment_landing::Facts`).
+pub(crate) fn segment_landing_facts(eng: &Engine) -> super::segment_landing::Facts {
+    super::segment_landing::Facts {
+        position_ticks: SHARED.dg_vpres_ct.load(Ordering::Relaxed),
+        displayed: SHARED.sink_displayed_seq.load(Ordering::Acquire),
+        counter_seen: SHARED.sink_counter_seen.load(Ordering::Relaxed),
+        position: SHARED.pres_fed.load(Ordering::Relaxed),
+        runway: (eng.seek_base_pts, eng.max_fed_video_pts),
+    }
+}
+
 pub(crate) fn arm_live_clock_prime(eng: &mut Engine) {
     let presented = SHARED.pres_fed.load(Ordering::Relaxed);
     eng.seek_base_pts = if presented == PRES_NONE {
@@ -3055,6 +3069,9 @@ pub(crate) fn try_prime(mt: &MainThread, eng: &mut Engine) {
         else {
             return;
         };
+        // Read before Play, so a callback Play delivers synchronously counts toward a Segment
+        // seek's landing and one queued during the flush does not.
+        let landing_before = segment_landing_facts(eng);
         let played = unsafe { sink().play(mt) };
         match SHARED.complete_hls_prime_play(play_token, played != 0) {
             HlsPlayCompletion::Accepted { resume_acb } => {
@@ -3062,6 +3079,9 @@ pub(crate) fn try_prime(mt: &MainThread, eng: &mut Engine) {
                     super::acb_mirror_playstate_at(mt, eng.stage, true);
                 }
                 eng.prime_play = false;
+                if let Some(landing) = eng.segment_landing.as_mut() {
+                    landing.played(&landing_before);
+                }
                 SHARED.seeking.store(false, Ordering::Relaxed); // playback resumed at the new position → HUD spinner off
                 if prime_kind == HlsPrimeKind::Rebuffer {
                     log(&format!(
@@ -4378,6 +4398,7 @@ mod prime_livelock_tests {
             feed_pace: FeedPace::default(),
             seek_base_pts: 0,
             prime_play: true,
+            segment_landing: None,
             aq_video: Some(crate::aq::aq_new(AQ_VIDEO_BYTES)),
             aq_audio: Some(crate::aq::aq_new(AQ_AUDIO_BYTES)),
             native_stall: crate::player::native_stall::Watch::new(),

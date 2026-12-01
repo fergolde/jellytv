@@ -1409,6 +1409,46 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
     // `TX.seek_to_ns` stays exactly where it is and the retranscode/native-audio tail re-checks it
     // once the claim lands (`commit_or_carry_seek`).
     const SEEK_STUCK_MS: u32 = 1200;
+    // ---------- a Segment seek Played but has not reached the panel: reload once at the target.
+    // Some webOS 4 sets accept the flush, the new segment and Play while the video sink stays on
+    // the old timeline; the watchdog below covers only the reopen before the keyframe anchors.
+    if eng.segment_landing.is_some_and(|l| l.has_played()) {
+        let facts = super::engine::segment_landing_facts(eng);
+        let may_wait = TX.feed_allowed()
+            && TX.seek_to_ns.load(Relaxed) < 0
+            && !crate::route::claim_in_flight()
+            && !eng.dv_start.landing_held();
+        let step = eng
+            .segment_landing
+            .as_mut()
+            .map(|l| l.step(&facts, now, may_wait));
+        match step {
+            Some(super::segment_landing::Step::Landed) => {
+                eng.segment_landing = None;
+                super::log("seek(segment): the picture follows the seek");
+            }
+            Some(super::segment_landing::Step::Reload) => {
+                eng.segment_landing = None;
+                let tgt = SHARED.seek_target_ns.load(Relaxed).max(0);
+                super::log(&format!(
+                    "seek(segment): played {}ms without reaching the panel (pos_ticks={} counter={} pos={} runway={}..{}) → reload at {}s",
+                    super::segment_landing::PRESENTATION_MS,
+                    facts.position_ticks,
+                    facts.counter_seen,
+                    facts.position,
+                    facts.runway.0,
+                    facts.runway.1,
+                    tgt / 1_000_000_000
+                ));
+                settle_reload(
+                    super::engine::reload_at(ps, pa, tgt),
+                    "segment seek reload",
+                ); // REPLACES the engine — eng dangles, return
+                return;
+            }
+            _ => {}
+        }
+    }
     // A Pause accepted after arming the seek can hold the first post-seek keyframe in the
     // queue. Feeding is deliberately closed, so absence of re-anchoring is not a failed reopen.
     // Keep a fresh watchdog budget for Resume. A paused-seek preview has its own feed override
@@ -1614,6 +1654,9 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
         eng.pending_video = None;
         eng.pending_audio = None;
         eng.dv_start.rearm(Some(t)); // a fresh landing for the Dolby Vision guard (`player::dv_start`)
+        // A Segment seek stays unresolved past its Play until the picture follows it
+        // (`player::segment_landing`); every other mode has its own proof.
+        eng.segment_landing = (seek_mode() == SeekMode::Segment).then(Default::default);
         eng.prime_play = true; // paused above; Play once PRIME_NS is buffered (no fast-forward)
                                // "no post-seek frame presented yet" — the feed-ahead throttle feeds freely until the first
                                // real presented pts lands, instead of comparing the new fed pts against the STALE pre-seek
@@ -2400,6 +2443,68 @@ mod native_seek_pump_tests {
         assert!(reloads().is_empty(), "no fresh Load");
         assert!(!rig.eng().flushed && !rig.eng().rebase_pending, "the seek is applied");
         assert_eq!(crate::player::seek_mode(), SeekMode::NativeSeek);
+    }
+
+    /// Arm a Segment seek, land its keyframe and frame until the prime has Played.
+    fn segment_seek_played(rig: &mut Rig) {
+        crate::player::set_seek_mode(SeekMode::Segment);
+        rig.arm(TARGET_NS);
+        rig.land_keyframe(TARGET_NS);
+        let au = [0u8; 64];
+        let qa = &mut **rig.eng().aq_audio.as_mut().unwrap() as *mut crate::aq::AuQueue;
+        for i in 0..100 {
+            crate::aq::aq_push(qa, au.as_ptr(), au.len() as c_int, TARGET_NS + i * 32_000_000, 1, 2);
+        }
+        for _ in 0..60 {
+            rig.frame();
+            if !rig.eng().prime_play {
+                break;
+            }
+        }
+        assert!(!rig.eng().prime_play, "PRECONDITION: the seek's prime Played");
+        assert!(
+            rig.eng().segment_landing.is_some_and(|l| l.has_played()),
+            "PRECONDITION: a Segment seek is unresolved past its Play"
+        );
+    }
+
+    /// Upstream #1313: a Segment seek whose sink stays on the old timeline (Play accepted, no
+    /// position on the landed video) used to sit there with nothing on the panel.
+    #[test]
+    fn a_segment_seek_that_never_reaches_the_panel_reloads_once_at_its_target() {
+        let _serial = nj_base::testlock::serial();
+        let mut rig = Rig::new(None);
+        segment_seek_played(&mut rig);
+        for _ in 0..10 {
+            rig.frame();
+        }
+        assert!(reloads().is_empty(), "not before the presentation deadline");
+        rig.now += 5_000;
+        for _ in 0..4 {
+            rig.frame();
+            if !reloads().is_empty() {
+                break;
+            }
+        }
+        assert_eq!(reloads(), vec![TARGET_NS], "one reload, at the seek's target");
+    }
+
+    /// Upstream #1437: a set that sends no displayed-frame counter lands on the clock alone.
+    #[test]
+    fn a_segment_seek_whose_clock_reaches_the_landed_video_needs_no_reload() {
+        let _serial = nj_base::testlock::serial();
+        let mut rig = Rig::new(None);
+        segment_seek_played(&mut rig);
+        let base = rig.eng().seek_base_pts;
+        SHARED.dg_vpres_ct.fetch_add(1, Relaxed);
+        SHARED.pres_fed.store(base + V_STEP_NS, Relaxed);
+        rig.frame();
+        assert!(rig.eng().segment_landing.is_none(), "the landing resolved");
+        rig.now += 5_000;
+        for _ in 0..4 {
+            rig.frame();
+        }
+        assert!(reloads().is_empty());
     }
 
     #[test]
