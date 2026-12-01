@@ -101,7 +101,10 @@
     var kernel = st.kernel || "";
     var ours = st.ours === "1";
     var conflict = st.loaded === "1" && !ours;
-    var active = st.enabled === "1" && ours;
+    // `hbr` (es_out) says whether HBR is switched on; an older installer has no such key, and
+    // there `enabled` meant the same. With DTS Enabler's module loaded, `enabled` is its own switch.
+    var hbr = st.hbr !== undefined ? st.hbr === "1" : st.enabled === "1";
+    var active = st.enabled === "1" && hbr && ours;
     var installed = st.installed === "1";
     var apps = APPS.map(function (id) { return st["app." + id]; }).filter(function (s) { return s && s !== "not-installed"; });
     var opened = apps.filter(function (s) { return s === "node" || s === "no-node"; });
@@ -276,7 +279,7 @@
     if (id === "refresh") {
       setBusy(true);
       status()
-        .then(function (st) { if (st.enabled === "1" && st.ours === "1") return exec("refresh").then(status); })
+        .then(function (st) { if (st.enabled === "1" && st.hbr !== "0" && st.ours === "1") return exec("refresh").then(status); })
         .catch(function (why) { toast(String(why), "bad"); })
         .then(function () { setBusy(false); select(selected, false); });
     }

@@ -15,9 +15,12 @@ Native Jelly can also do this itself, on request: with *DTS to receiver* or *Dol
 the same files from this repository at a pinned commit, checks their SHA-256 values and runs the same
 installer. Either way installs the same thing, and either can remove it.
 
-This is a stopgap. Support for webOS 6 is being proposed upstream to
 [dts_restore_plus](https://github.com/josippapez/dts_restore_plus)'s DTS Enabler app, where the module
-comes from. Once it is there, use that instead.
+comes from, ships it with these HBR hooks since 2.86.9, switched off and with no app opt-in ("apps
+have to support passthrough themselves"). So this installer is still what switches HBR on for Native
+Jelly and puts the lease node in its sandbox. When DTS Enabler's module is already loaded, it uses
+that one: it saves and sets only `es_out`, `es_ch` and `es_rate`, never touches DTS Enabler's
+`enabled` switch, and **Remove** puts the saved values back.
 
 ## Requirements
 
@@ -27,8 +30,8 @@ comes from. Once it is there, use that instead.
   other; the module checks every instruction it changes and refuses to arm on anything unexpected.
   On another TV the app says so and changes nothing.
 - Native Jelly, installed and opened once (opening it creates the sandbox the lease node goes into).
-- Not together with dts_restore_plus's own `earc_route` module. If that one is loaded, remove it there
-  and restart the TV first.
+- If dts_restore_plus's DTS Enabler has loaded its own `earc_route` module, it must be 2.86.9 or later
+  (the first with the HBR settings); an older one is refused with that reason.
 
 **The module runs in the TV's kernel. Use it at your own risk.**
 

@@ -1621,6 +1621,7 @@ check-python: check-localization
 	python3 ci/test_build_bench.py
 	python3 ci/test_source_bundle.py
 	python3 ci/test_restore_runtime.py
+	python3 ci/test_hbr_installer.py
 	python3 ci/test-compat.py
 	@# The `check` lock wrapper's own suite: two invocations serialize, a SIGKILLed holder
 	@# unblocks the waiter promptly, --timeout exits 75, and NJ_CHECK_LOCK=off really

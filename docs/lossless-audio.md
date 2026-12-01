@@ -44,9 +44,11 @@ On a rooted webOS 6 TV (kernel 4.4, Homebrew Channel) there are two ways to inst
 - **With Native Jelly HBR**, a small companion app in [`companion/hbr/`](../companion/hbr/) that does
   the same in five guided steps.
 
-The module runs in the TV's kernel, so use it at your own risk. Support for webOS 6 in
-dts_restore_plus's **DTS Enabler** app is being proposed upstream; once it is there, that app
-replaces the companion app. Tested on an LG C1 (webOS 6) with a Sony STR-DN1080 and with an LG
+The module runs in the TV's kernel, so use it at your own risk. dts_restore_plus's **DTS Enabler**
+(2.86.9 and later) ships the same module with these HBR hooks, switched off, and leaves apps to
+switch them on themselves. With it installed, Native Jelly's install uses DTS Enabler's module
+instead of loading a second one: it only switches HBR on and puts the lease node in Native Jelly's
+sandbox, and **Remove** puts DTS Enabler's settings back. Tested on an LG C1 (webOS 6) with a Sony STR-DN1080 and with an LG
 soundbar on eARC.
 
 How each route works, for developers: [playback-settings.md](playback-settings.md).
