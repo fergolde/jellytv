@@ -6842,9 +6842,15 @@ pub(crate) fn request_play_movie_with(
     resume_ns: i64,
     tracks: Option<crate::metadata::TrackChoice>,
 ) -> bool {
-    if m.part.is_empty() {
+    let implied;
+    let part = if !m.part.is_empty() {
+        m.part.as_str()
+    } else if let Some(p) = implied_part(m) {
+        implied = p;
+        implied.as_str()
+    } else {
         return false;
-    }
+    };
     // **The ITEM's server, not the browsed one.** This passed `surface_sid()` — i.e. whichever
     // server happens to be current — while the row has carried its own `sid` since item identity
     // became a `(server, key)` pair. Starting a borrowed film therefore sent that film's
@@ -6860,7 +6866,7 @@ pub(crate) fn request_play_movie_with(
         meta,
         item_sid(m.sid),
         &m.rk,
-        &m.part,
+        part,
         &m.vcodec,
         &m.acodec,
         &m.title,
@@ -6868,6 +6874,24 @@ pub(crate) fn request_play_movie_with(
         resume_ns,
         tracks,
     )
+}
+
+/// **The part a playable row listed without one plays from**: the item's own id as its media
+/// source, the shape of every Jellyfin direct-play path ([`crate::jf::convert::part_key`]).
+///
+/// A server that resolves its streams at play time (AIOStreams) lists items without a media
+/// source wherever it does not offer a version list — its Continue Watching episodes among them —
+/// and a row with no part used to be refused here before anything was asked, so pressing one did
+/// nothing at all. The negotiation picks the real source from the item itself; AIOStreams'
+/// placeholder sources carry exactly this id. Only a movie or episode (kinds 0 and 3, the ones a
+/// card plays directly) whose key resolves to an item this process listed.
+fn implied_part(m: &PmsMovie) -> Option<String> {
+    if !matches!(m.kind, 0 | 3) {
+        return None;
+    }
+    let guid = crate::jf::ids::guid_of_key(&m.rk)?;
+    let own = crate::jf::models::MediaSourceInfo { id: guid.clone(), ..Default::default() };
+    Some(crate::jf::convert::part_key(&guid, &own))
 }
 
 /// The server an item's ids belong to: its own when it has one, else the browsed surface.
@@ -9265,5 +9289,31 @@ mod playback_navigation_settings_tests {
         assert!(!failed_dpad && !failed_buttons);
         assert_eq!(instant_dpad_seeking(), InstantDpadSeeking::On);
         assert_eq!(episode_navigation(), EpisodeNavigation::Off);
+    }
+}
+
+#[cfg(test)]
+mod implied_part_tests {
+    use super::*;
+
+    /// A Continue Watching episode AIOStreams listed without a media source still has a part to
+    /// play from — the item's own id as its source — so pressing the card starts a negotiation
+    /// instead of being refused before anything is asked. A row that names its own part keeps it,
+    /// and a show, season or unknown key implies none.
+    #[test]
+    fn a_playable_row_listed_without_a_source_plays_from_its_own_id() {
+        let guid = "a14102000000bc0e0e00010001000000";
+        let rk = crate::jf::ids::rating_key(guid);
+        let episode = PmsMovie { kind: 3, rk: rk.clone(), ..Default::default() };
+        assert_eq!(
+            implied_part(&episode).as_deref(),
+            Some(format!("/Videos/{guid}/stream.mkv?static=true&MediaSourceId={guid}").as_str())
+        );
+        let movie = PmsMovie { kind: 0, ..episode.clone() };
+        assert!(implied_part(&movie).is_some());
+        let show = PmsMovie { kind: 1, ..episode.clone() };
+        assert_eq!(implied_part(&show), None, "a show is opened, never played as a file");
+        let unknown = PmsMovie { kind: 3, rk: "999".into(), ..Default::default() };
+        assert_eq!(implied_part(&unknown), None, "a key this process never listed implies nothing");
     }
 }
