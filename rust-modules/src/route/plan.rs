@@ -1389,6 +1389,15 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
     }
     if direct {
         plan.contract.ceiling = ceiling;
+        // **Declare the codecs of the version actually negotiated.** The Load payload names the
+        // audio and video codec before a byte is fed, and the row's codecs describe the item as it
+        // was LISTED — on Jellyfin the same probed file, but on a server that resolves streams at
+        // play time (AIOStreams) a guess from a file name, often blank, and possibly another of
+        // the item's versions. A blank audio codec refused the Load outright
+        // (`start_bufferfeed: unsupported audio codec ""`). The PlaybackInfo answer describes the
+        // source being played; the row's codec stands in only where that answer named none.
+        let vcodec = if n.video.source.is_empty() { vcodec } else { n.video.source.as_str() };
+        let acodec = if n.audio.source.is_empty() { acodec } else { n.audio.source.as_str() };
         fill_direct_plan(&mut plan, n.url, vcodec, acodec, audio_sel.as_ref(), dovi, dv_decision, sub_pick);
         return plan;
     }
