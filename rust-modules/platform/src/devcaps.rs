@@ -700,19 +700,40 @@ pub fn apply_audio_restrictions_with(caps: &mut Caps, codename: &str, conf: &str
     }
     let ranks = parse_gst_ranks(conf);
     let restored_dts = trust_dts_restore && dts_restore_active(conf);
-    for (codec, elements) in [
-        ("aac", &["aac_audiodec", "avdec_aac", "faad"][..]),
-        ("ac3", &["ac3_audiodec", "avdec_ac3"][..]),
-        ("eac3", &["ac3_audiodec", "avdec_eac3"][..]),
-        ("dts", &["dts_audiodec", "avdec_dca"][..]),
-        ("opus", &["opus_audiodec", "opusdec", "avdec_opus"][..]),
-        ("vorbis", &["vorbis_audiodec", "vorbisdec", "ivorbisdec"][..]),
+    // Per codec: its HARDWARE decoders (the LG `*_audiodec` of webOS 4-6, the OpenMAX `omx*dec` of
+    // webOS 11), its SOFTWARE ones, and whether every webOS set decodes it in hardware.
+    for (codec, hardware, software, hardware_family) in [
+        ("aac", &["aac_audiodec", "omxaacdec"][..], &["avdec_aac", "faad"][..], true),
+        ("ac3", &["ac3_audiodec", "omxac3dec"][..], &["avdec_ac3"][..], true),
+        ("eac3", &["ac3_audiodec", "omxac3dec"][..], &["avdec_eac3"][..], true),
+        ("dts", &["dts_audiodec", "omxdtsdec"][..], &["avdec_dca"][..], false),
+        ("opus", &["opus_audiodec"][..], &["opusdec", "avdec_opus"][..], false),
+        ("vorbis", &["vorbis_audiodec"][..], &["vorbisdec", "ivorbisdec"][..], false),
     ] {
+        // #50: when dts_restore_plus supplies the DTS decoder and the dev trigger trusts it, do not
+        // withdraw DTS on the LG ranks alone.
         if codec == "dts" && restored_dts {
             continue;
         }
-        let mut listed = elements.iter().filter_map(|e| ranks.get(*e)).peekable();
-        if listed.peek().is_some() && listed.all(|&rank| rank <= 0) {
+        let ranked = |names: &[&str]| names.iter().filter_map(|e| ranks.get(*e).copied()).collect::<Vec<i64>>();
+        let (hw, sw) = (ranked(hardware), ranked(software));
+        let off = |listed: &[i64]| !listed.is_empty() && listed.iter().all(|&rank| rank <= 0);
+        // **A software decoder ranked off is not the set refusing the codec.** webOS 11 ranks its
+        // libav fallbacks to 0 (`[sw_decoder] avdec_aac=0 avdec_ac3=0 avdec_eac3=0`) because its
+        // OpenMAX decoders (`omxaacdec`, `omxac3dec` — sink caps `audio/x-ac3` and `audio/x-eac3`,
+        // 1-9 channels, measured on a 2025 QNED, webOS 11.0.0) do the work, and those are
+        // registered by the plugin, never named in this file. Reading the software ranks alone
+        // withdrew AAC, AC-3 and E-AC-3 — the very format the converter writes — so every
+        // conversion to AC-3 was refused. So a codec every set decodes in hardware is withdrawn
+        // only when a hardware decoder is named and ranked off (and no software one is ranked on,
+        // as before); the others keep reading both lists exactly as before.
+        let all: Vec<i64> = hw.iter().chain(&sw).copied().collect();
+        let withdrawn = if hardware_family {
+            off(&hw) && sw.iter().all(|&rank| rank <= 0)
+        } else {
+            off(&all)
+        };
+        if withdrawn {
             caps.native_audio_limits.insert(codec.into(), 0);
         }
     }
@@ -1438,6 +1459,30 @@ mod tests {
         apply_audio_restrictions(&mut on, "unmeasured", "[rank]\nopusdec=0\n[sw_decoder]\navdec_opus=256");
         assert_eq!(on, table, "one enabled decoder suffices; positive ranks add nothing");
         assert_eq!(parse_gst_ranks("[rank]\n opusdec = 0\n[sw_decoder]\nopusdec=64").get("opusdec"), Some(&64));
+    }
+
+    /// webOS 11 (a 2025 QNED, 11.0.0) ranks its libav fallbacks off and decodes AAC, AC-3 and
+    /// E-AC-3 with OpenMAX decoders the file never names. Those software ranks alone must not
+    /// withdraw the codecs — AC-3 is what the converter writes, so withdrawing it refused every
+    /// conversion. A hardware decoder that IS named and ranked off still withdraws its codec.
+    #[test]
+    fn software_ranks_alone_never_withdraw_a_hardware_audio_codec() {
+        let table = parse(REAL).unwrap();
+        let webos11 = "[rank]\navenc_ac3=0\navenc_eac3=0\n[sw_decoder]\navdec_aac=0\navdec_ac3=0\navdec_eac3=0\nvorbisdec=0\n";
+        let mut caps = table.clone();
+        apply_audio_restrictions(&mut caps, "queue-qausui", webos11);
+        for codec in ["aac", "ac3", "eac3"] {
+            assert_eq!(caps.audio_has(codec), table.audio_has(codec), "{codec} stays as the table says");
+            assert!(!caps.native_audio_limits.contains_key(codec), "{codec}");
+        }
+        assert_eq!(caps.native_audio_limits.get("vorbis"), Some(&0), "a software-only codec is still read from its ranks");
+
+        let mut off = table.clone();
+        apply_audio_restrictions(&mut off, "unmeasured", "[rank]\nac3_audiodec=0\n[sw_decoder]\navdec_ac3=0\navdec_eac3=0");
+        assert_eq!(off.native_audio_limits.get("ac3"), Some(&0), "a named hardware decoder ranked off withdraws");
+        let mut fallback = table.clone();
+        apply_audio_restrictions(&mut fallback, "unmeasured", "[rank]\nac3_audiodec=0\n[sw_decoder]\navdec_ac3=256");
+        assert!(!fallback.native_audio_limits.contains_key("ac3"), "a software decoder ranked on still suffices");
     }
 
     #[test]
