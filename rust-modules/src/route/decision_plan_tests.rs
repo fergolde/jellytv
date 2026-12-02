@@ -197,7 +197,9 @@ fn a_direct_play_answer_returns_the_static_stream_url() {
     assert_eq!(body["EnableDirectPlay"], true);
     assert_eq!(body["AudioStreamIndex"], 1, "the file's own track, by stream index");
     assert_eq!(body["SubtitleStreamIndex"], -1, "subtitles off");
-    assert_eq!(body["AutoOpenLiveStream"], false);
+    // Asked for every item: the server opens only a source that `RequiresOpening` (a Live TV
+    // channel), so a file ignores it (verified against Jellyfin 12: no `LiveStreamId`, no open).
+    assert_eq!(body["AutoOpenLiveStream"], true);
     assert!(plan.url.contains(&format!("/Videos/{JF_GUID}/stream.mkv?static=true")), "{}", plan.url);
     assert!(plan.url.contains("PlaySessionId=ps-loopback"), "{}", plan.url);
     assert!(plan.url.contains("ApiKey=jf-token"), "{}", plan.url);

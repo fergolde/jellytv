@@ -571,3 +571,117 @@ fn a_playback_that_never_showed_a_picture_reports_nothing_and_ends_its_encoder()
     let delete = seen.iter().find(|r| r.line.starts_with("DELETE /Videos/ActiveEncodings?")).expect("encoder ended");
     assert_eq!(query_param(&delete.line, "playSessionId"), Some("ps-loopback"));
 }
+
+// ---- Live TV ---------------------------------------------------------------------------------
+
+/// A channel's live stream as Jellyfin 12 names it (a tuner-qualified id; measured against an M3U
+/// tuner, 2026-12-02).
+const LIVE_STREAM_ID: &str = "e2329f4997b378e64ccf8fa396deb76e_af999c25a00715699361240d4c6c7a53_80aff5a2f3744077f4b412e575a5478e";
+
+/// A channel's PlaybackInfo answer as Jellyfin 12 gives it once `AutoOpenLiveStream` has opened the
+/// tuner: an `Http` source with no length or runtime, `IsInfiniteStream`, a `LiveStreamId`, and
+/// streams whose `Index` is -1 (the server probed the live stream, not a file).
+fn live_info() -> String {
+    playback_info(
+        true,
+        "ts",
+        r#"{"Type":"Video","Codec":"h264","Index":-1,"Width":1280,"Height":720},{"Type":"Audio","Codec":"aac","Index":-1,"Channels":2}"#,
+        None,
+    )
+    .replacen(
+        r#""Protocol":"File""#,
+        &format!(r#""Protocol":"Http","IsInfiniteStream":true,"RequiresOpening":true,"RequiresClosing":true,"LiveStreamId":"{LIVE_STREAM_ID}""#),
+        1,
+    )
+}
+
+fn live_closes(seen: &[JfRequest]) -> Vec<&JfRequest> {
+    posts(seen, "/LiveStreams/Close")
+}
+
+/// **A channel is opened by the PlaybackInfo ask and played from its live stream.** Jellyfin opens
+/// a tuner only when asked to (`AutoOpenLiveStream`; a source that does not `RequiresOpening`, any
+/// file, ignores it), and the static stream of a live source must name the `LiveStreamId` it is
+/// reading, or the server has no open stream to serve it from.
+#[test]
+fn a_live_channel_is_opened_and_played_from_its_live_stream() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let lb = loopback(live_info());
+    let n = negotiate_direct(&lb);
+    let seen = lb.finish();
+
+    let ask = seen.iter().find(|r| r.line.contains("/PlaybackInfo")).expect("asked").json();
+    assert_eq!(ask["AutoOpenLiveStream"], true, "{ask}");
+    assert_eq!(n.method, crate::catalog::PlayMethod::DirectPlay, "{}", n.url);
+    assert!(n.url.contains("static=true"), "{}", n.url);
+    assert!(n.url.contains(&format!("LiveStreamId={LIVE_STREAM_ID}")), "{}", n.url);
+    assert!(n.live, "an infinite source is live");
+    assert_eq!(n.runtime_ns, 0);
+}
+
+/// **Every open is closed, once.** The server counts a live stream's consumers and holds the tuner
+/// while any remain, so a playback that ends without `POST /LiveStreams/Close` keeps the tuner
+/// busy for everyone in the house. The stop closes it after its report.
+#[test]
+fn stopping_a_live_channel_closes_its_live_stream_once() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let lb = loopback(live_info());
+    negotiate_direct(&lb);
+    report(&lb, "jf-remote", crate::catalog::TimelineState::Playing, 1_000);
+    stop(&lb, "jf-remote", 5_000, true);
+    let seen = lb.finish();
+
+    let closes = live_closes(&seen);
+    assert_eq!(closes.len(), 1, "{seen:?}");
+    assert_eq!(query_param(&closes[0].line, "liveStreamId"), Some(LIVE_STREAM_ID), "{}", closes[0].line);
+    assert!(seen.iter().position(|r| r.line.contains("/Sessions/Playing/Stopped")) < seen.iter().position(|r| r.line.contains("/LiveStreams/Close")));
+}
+
+/// A channel stopped before its first picture opened the tuner all the same: it reports nothing
+/// (as any such playback), and still closes the stream.
+#[test]
+fn a_live_channel_that_never_showed_a_picture_still_closes_its_live_stream() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let lb = loopback(live_info());
+    negotiate_direct(&lb);
+    stop(&lb, "jf-remote", 0, false);
+    let seen = lb.finish();
+
+    assert!(posts(&seen, "/Sessions/Playing/Stopped").is_empty(), "{seen:?}");
+    assert_eq!(live_closes(&seen).len(), 1, "{seen:?}");
+}
+
+/// A re-negotiation (a track switch, a reconnect) opens another consumer of the same channel, so the
+/// playback it replaced closes ITS consumer when it is retired, though a direct play has no encoder
+/// to end.
+#[test]
+fn retiring_a_replaced_live_playback_closes_its_live_stream() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let lb = loopback(live_info());
+    negotiate_direct(&lb);
+    let client = crate::catalog::client_for(lb.sid).expect("loopback registered");
+    assert!(client.transcode_stop("jf-remote"));
+    let seen = lb.finish();
+
+    assert_eq!(live_closes(&seen).len(), 1, "{seen:?}");
+    assert!(posts(&seen, "/Sessions/Playing/Stopped").is_empty(), "{seen:?}");
+}
+
+/// A file is not live: no `LiveStreamId` on its URL, nothing to close at its stop.
+#[test]
+fn a_file_has_no_live_stream_to_name_or_close() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let lb = loopback(remote_info(r#"{"User-Agent":"ua"}"#, true, None));
+    let n = negotiate_direct(&lb);
+    report(&lb, "jf-remote", crate::catalog::TimelineState::Playing, 1_000);
+    stop(&lb, "jf-remote", 5_000, true);
+    let seen = lb.finish();
+
+    assert!(!n.live && !n.url.contains("LiveStreamId"), "{}", n.url);
+    assert!(live_closes(&seen).is_empty(), "{seen:?}");
+}

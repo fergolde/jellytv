@@ -212,6 +212,11 @@ pub struct MediaSourceInfo {
     /// Headers fetching a remote source's `Path` needs, name to value. Kept as JSON: only the
     /// names are read, and an odd value must not cost the whole answer its parse.
     pub required_http_headers: Option<serde_json::Value>,
+    /// The opened live stream this source is read from (Live TV): set once `AutoOpenLiveStream`
+    /// has opened a tuner, and named again by the stream URL and by `POST /LiveStreams/Close`.
+    pub live_stream_id: Option<String>,
+    /// A channel: no length, no runtime, never ends.
+    pub is_infinite_stream: bool,
 }
 
 /// One item of any type. `Type` is the discriminator: `Movie | Series | Season | Episode |
@@ -352,6 +357,9 @@ pub struct PlaybackReport {
     /// sent empty, because an empty string is a position the server would try to resolve.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub playlist_item_id: Option<String>,
+    /// The opened live stream this playback reads (Live TV), so the server's session names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_stream_id: Option<String>,
     /// The set's own mute and 0–100 volume, the only ones this player has. Both absent until the
     /// set has answered, so the dashboard is never told a level nobody read.
     #[serde(skip_serializing_if = "Option::is_none")]

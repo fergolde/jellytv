@@ -153,6 +153,9 @@ pub struct Negotiated {
     /// when the server did not say. A live progressive conversion is Matroska written to a pipe,
     /// which cannot carry its own Segment Duration, so this is the only total that playback has.
     pub runtime_ns: i64,
+    /// A Live TV channel (`IsInfiniteStream`): no length, no runtime, no seeking, and an open live
+    /// stream that the playback's stop closes.
+    pub live: bool,
 }
 
 /// Why the server answered and still offered nothing to play.
@@ -226,6 +229,9 @@ struct Session {
     /// `PlaybackStartTimeTicks` — UTC of the first report for this playback, held so every later
     /// report states the same start rather than re-deriving a drifting one.
     start_time_ticks: i64,
+    /// The live stream this playback opened (Live TV), closed when the playback stops or is
+    /// replaced: the server counts a live stream's consumers and holds the tuner while any remain.
+    live_stream_id: Option<String>,
     /// When this entry was last written, in table order: the eviction key.
     seq: u64,
 }
@@ -557,8 +563,15 @@ fn encoded_head<'a>(targets: &[&'a str], list_key: &str, src: Option<&MediaStrea
 /// Always the server's stream, never the source's own `Path`: a remote source's
 /// `RequiredHttpHeaders` are the server's to send, and the transports here put no headers of their
 /// own on a media URL.
+///
+/// A live source names the live stream it is read from: the server serves an opened stream, and
+/// without `LiveStreamId` it has none to serve this request from.
 fn direct_path(guid: &str, src: &MediaSourceInfo) -> String {
-    convert::part_key(guid, src)
+    let path = convert::part_key(guid, src);
+    match src.live_stream_id.as_deref().filter(|id| !id.is_empty()) {
+        Some(id) => format!("{path}&LiveStreamId={id}"),
+        None => path,
+    }
 }
 
 /// The names in `src`'s `RequiredHttpHeaders`.
@@ -713,6 +726,7 @@ fn report_body(
         playback_order: Some("Default"),
         repeat_mode: Some("RepeatNone"),
         playlist_item_id,
+        live_stream_id: s.live_stream_id.clone(),
         is_muted: volume.map(|v| v.muted),
         volume_level: volume.map(|v| i64::from(v.level)),
         failed: failed.then_some(true),
@@ -765,10 +779,11 @@ impl Jf<'_> {
             "EnableTranscoding": true,
             "AllowVideoStreamCopy": ask.allow_video_copy,
             "AllowAudioStreamCopy": true,
-            // Movies and episodes are static files. `RequiresOpening` is only set for Live TV,
-            // IPTV and in-progress recordings, none of which this client offers, so there is no
-            // live stream to open or close.
-            "AutoOpenLiveStream": false,
+            // A Live TV channel's source `RequiresOpening`: the server opens a tuner for it only when
+            // asked, and answers with the `LiveStreamId` it opened. Every other source ignores this
+            // (the server opens only a source that requires it), so it is asked unconditionally,
+            // as the web client does. Whoever opens closes: `close_live_stream`.
+            "AutoOpenLiveStream": true,
             "AlwaysBurnInSubtitleWhenTranscoding": ask.burn_subtitle,
         });
         let mut r: PlaybackInfoResponse = self.post(&format!("/Items/{guid}/PlaybackInfo"), &body)?;
@@ -923,6 +938,7 @@ impl Jf<'_> {
             subtitle_index: ask.subtitle_index,
             started: false,
             start_time_ticks: 0,
+            live_stream_id: src.live_stream_id.clone().filter(|id| !id.is_empty()),
             seq: 0,
         });
         let path = if super::url::has_api_key(&path) { path } else { super::url::with_api_key(&path, &self.token()) };
@@ -937,6 +953,7 @@ impl Jf<'_> {
             media_source_id: src.id.clone(),
             play_session_id,
             runtime_ns: ticks::to_ns(src.run_time_ticks.unwrap_or(0)),
+            live: src.is_infinite_stream,
         })
     }
 
@@ -1021,8 +1038,16 @@ impl Jf<'_> {
     ///
     /// The final stop of a playback is the timeline's `Stopped` with the real position; it already
     /// ends that playback's job and drops the entry, so this answers true without a request.
+    ///
+    /// A live playback's replacement opened its own consumer of the channel, so the one it
+    /// replaced is closed here too, whatever its method: a direct play has no encoder to end, but
+    /// it holds the tuner all the same.
     pub fn transcode_stop(&self, session_key: &str) -> bool {
-        let Some(s) = session(session_key) else { return true };
+        let Some(mut s) = session(session_key) else { return true };
+        if let Some(id) = s.live_stream_id.take() {
+            self.close_live_stream(&id);
+            put_session(session_key, s.clone());
+        }
         if s.play_method != PlayMethod::Transcode || s.play_session_id.is_empty() {
             return true;
         }
@@ -1044,6 +1069,23 @@ impl Jf<'_> {
                 ));
                 false
             }
+        }
+    }
+
+    /// Release this client's consumer of an opened live stream (`POST /LiveStreams/Close`, 204;
+    /// NOT `/LiveTv/LiveStreams/Close`, which 404s on 10.10 through 12). The server closes the
+    /// tuner when the last consumer goes. A failure is logged and not retried: the server also
+    /// expires an unread stream, and a retry loop would hold the stop.
+    fn close_live_stream(&self, live_stream_id: &str) {
+        let path = super::api::Q::new("/LiveStreams/Close").s("liveStreamId", live_stream_id).build();
+        match self.status(&path, crate::http::Method::Post, None) {
+            Some(status) if (200..300).contains(&status) => {
+                nj_base::eventlog::log(&format!("jf: closed live stream {live_stream_id}"));
+            }
+            other => nj_base::eventlog::log(&format!(
+                "jf: closing live stream {live_stream_id} failed status={}",
+                other.map_or_else(|| "none".to_string(), |c| c.to_string()),
+            )),
         }
     }
 
@@ -1079,6 +1121,7 @@ impl Jf<'_> {
             // report nothing — its stop's position (0, or wherever the load stopped) would
             // otherwise overwrite the resume point.
             TimelineState::Stopped if !s.started && !r.presented => {
+                // `transcode_stop` also closes the live stream this playback opened.
                 let ended = self.transcode_stop(r.session);
                 drop_session(r.session);
                 ended
@@ -1091,7 +1134,12 @@ impl Jf<'_> {
                     s.started = self.report("/Sessions/Playing", &s, r.time_ms, paused, playlist_item_id.clone(), false);
                 }
                 drop_session(r.session);
-                self.report("/Sessions/Playing/Stopped", &s, r.time_ms, paused, playlist_item_id, false)
+                let reported = self.report("/Sessions/Playing/Stopped", &s, r.time_ms, paused, playlist_item_id, false);
+                // After the stop, as the web client does: the report names the stream it closes.
+                if let Some(id) = s.live_stream_id.as_deref() {
+                    self.close_live_stream(id);
+                }
+                reported
             }
             _ if !s.started => {
                 let ok = self.report("/Sessions/Playing", &s, r.time_ms, paused, playlist_item_id, false);
