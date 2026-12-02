@@ -334,8 +334,12 @@ pub(crate) fn device_profile(caps: &crate::catalog::capabilities::Capabilities, 
         max_static_bps = max_streaming_bps;
     }
     let direct_play = if ask.direct {
+        // Plus MPEG-TS, which the bundled demuxer reads too: a Live TV channel's container. A local
+        // `.ts` file never reaches this ask with direct play offered (`route::plan`'s
+        // `part_is_streamable` holds it back), so this admits channels and nothing else.
+        let containers = CONTAINERS.iter().copied().chain(["ts"]).collect::<Vec<_>>().join(",");
         vec![json!({
-            "Container": CONTAINERS.join(","),
+            "Container": containers,
             "Type": "Video",
             "VideoCodec": dp_video.join(","),
             "AudioCodec": dp_audio.join(","),
@@ -1456,6 +1460,19 @@ mod tests {
     /// A set whose table lists VP9 and AV1 decoders is offered both, in WebM too: direct play,
     /// copy lanes after the H.264 encode head on the progressive target (but never on the HLS one,
     /// whose TS segments the player demuxes only as H.264), and each codec's own bounds.
+    /// A Live TV channel is MPEG-TS, and without `ts` among the direct-play containers the server
+    /// remuxed every channel (`ContainerNotSupported`, measured on Jellyfin 12). A local `.ts` FILE
+    /// is still never offered direct play: the route's own gate (`part_is_streamable`) holds it back
+    /// before the server is asked.
+    #[test]
+    fn mpeg_ts_is_offered_for_direct_play() {
+        let caps = crate::catalog::capabilities::Capabilities::of(&nj_platform::devcaps::caps(), nj_platform::devcaps::dv::DvCapability::Unknown);
+        let ask = ProfileAsk { direct: true, forced: false, ceiling: None, burn: false, hls: None, embed_bitmap: true };
+        let p = device_profile(&caps, &ask);
+        let containers = p["DirectPlayProfiles"][0]["Container"].as_str().unwrap().to_string();
+        assert!(containers.split(',').any(|c| c == "ts"), "{containers}");
+    }
+
     #[test]
     fn vp9_and_av1_are_offered_where_the_table_lists_them() {
         let mut d = device();
