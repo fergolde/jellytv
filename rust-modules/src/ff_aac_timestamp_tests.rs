@@ -123,3 +123,32 @@ fn adts_detection_accepts_a_real_header_but_not_arbitrary_ff_bytes() {
     assert_eq!(adts_duration_ns(&frame), Some(21_333_333));
     assert_eq!(adts_duration_ns(&[0xff, 0x00, 0, 0, 0, 0, 0]), None);
 }
+
+/// The ADTS (freq_idx, channel configuration) `adts_params` derives from an AudioSpecificConfig
+/// (AAC-LC, 48 kHz) stating `asc_chan`, on a track `width` channels wide.
+fn adts_for(asc_chan: u8, width: i32) -> Option<(u8, u8)> {
+    // aot(5)=2 freqIdx(4)=3 chanCfg(4) ...: 00010 011|0 cccc 000
+    let mut asc = [0x11u8, 0x80 | (asc_chan << 3)];
+    let mut acp: AVCodecParameters = unsafe { std::mem::zeroed() };
+    acp.extradata = asc.as_mut_ptr();
+    acp.extradata_size = 2;
+    acp.sample_rate = 48_000;
+    acp.ch_layout.nb_channels = width;
+    unsafe { adts_params(&acp) }
+}
+
+/// A 7.1 AAC track is framed with all eight channels (ADTS configuration 7, SCE + three CPEs +
+/// LFE), whatever its own configuration says: FFmpeg's encoder writes 12 (7.1 with rear
+/// surrounds) and a PCE-described 7.1 states 0. Both used to fall back to stereo, so the decoder
+/// took two of eight channels. Upstream PlxNative #1600.
+#[test]
+fn a_7_1_aac_track_is_framed_with_eight_channels() {
+    assert_eq!(adts_for(7, 8), Some((3, 7)), "a 7.1 that states 7 itself");
+    assert_eq!(adts_for(12, 8), Some((3, 7)), "FFmpeg's 7.1 AAC-LC states 12");
+    assert_eq!(adts_for(0, 8), Some((3, 7)), "a PCE-described 7.1");
+    assert_eq!(adts_for(2, 2), Some((3, 2)));
+    assert_eq!(adts_for(6, 6), Some((3, 6)));
+    assert_eq!(adts_for(0, 6), Some((3, 6)), "a PCE-described 5.1 keeps its width");
+    assert_eq!(adts_for(0, 0), Some((3, 2)), "nothing known stays stereo");
+    assert_eq!(adts_for(0, 12), Some((3, 2)), "wider than 7.1 has no ADTS configuration");
+}
