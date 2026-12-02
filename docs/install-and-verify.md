@@ -4,7 +4,21 @@ Native Jelly is not yet available in the LG Content Store. You can install it on
 
 ## Already have Homebrew Channel?
 
-Open **Homebrew Channel** on your TV, find [**Native Jelly**](https://repo.webosbrew.org/apps/com.sostk.nativejelly/), and select **Install**. Then [open Native Jelly and sign in](#4-open-nativejelly-and-sign-in).
+Native Jelly is waiting for approval in the official Homebrew Channel catalogue ([webosbrew/apps-repo#278](https://github.com/webosbrew/apps-repo/pull/278)), so it is not listed there yet. Until it is, install it from the Native-Webos repository, which publishes the same stable releases:
+
+### Add the Native-Webos repository
+
+1. On your TV, open **Homebrew Channel**, then open its **Settings**.
+2. Under **Repositories**, select **Add repository**.
+3. Enter this address exactly, then select **Add repository**:
+
+   ```
+   https://native-webos.github.io/webos-apps-repo/api/apps.json
+   ```
+
+4. Go back to the app list, find **Native Jelly**, and select **Install**. Then [open Native Jelly and sign in](#4-open-nativejelly-and-sign-in).
+
+Updates arrive through the same entry: select **Update** when Homebrew Channel offers one. The repository lists only stable releases, and Homebrew Channel checks each download against the release's own manifest hash before installing it. You can browse the listing at [native-webos.github.io/webos-apps-repo](https://native-webos.github.io/webos-apps-repo/apps/com.sostk.nativejelly/).
 
 You can skip the Developer Mode and computer setup below. If your existing Homebrew Channel installation uses Developer Mode, keep renewing that session as usual.
 
@@ -87,7 +101,7 @@ For future updates, repeat this with the newer `.ipk`. Install over the existing
 1. In **Dev Manager on your computer**, select your TV and open **Apps → Available**. This is the webOS Homebrew catalogue.
 2. Find **Homebrew Channel**, open its entry, and select **Install**.
 3. Wait for installation to finish. **On your TV**, open **Homebrew Channel** from the app launcher.
-4. Find **Native Jelly**, open its entry, and select **Install**.
+4. [Add the Native-Webos repository](#add-the-native-webos-repository) (Native Jelly is not in the official catalogue yet), then find **Native Jelly**, open its entry, and select **Install**.
 5. Wait for installation to finish, then continue to [step 4](#4-open-nativejelly-and-sign-in).
 
 For future updates, open Native Jelly's entry in Homebrew Channel and select **Update** when offered. Updates are installed when you select them, not automatically.
