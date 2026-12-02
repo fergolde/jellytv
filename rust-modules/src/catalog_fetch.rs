@@ -47,6 +47,9 @@ const PMS_MAX_MOVIES: usize = 256;
 pub(crate) const MAX_SHELF_ITEMS: usize = 24;
 
 pub(crate) const KIND_COLLECTION: c_int = 4;
+/// A Live TV channel: it plays when pressed (`app::input::activate_card`) from its live part
+/// (`jf::convert::live_part`), and has no page, watched state or resume point.
+pub(crate) const KIND_CHANNEL: c_int = 5;
 
 pub(crate) fn listable(type_str: &str) -> bool {
     matches!(type_str, "movie" | "show" | "season" | "episode")

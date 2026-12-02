@@ -94,6 +94,9 @@ pub struct Ask<'a> {
     pub ceiling: Option<Ceiling>,
     /// `EnableDirectPlay` — offer the file's own bytes.
     pub direct_play: bool,
+    /// A Live TV channel ([`convert::is_live_part`]): the ask names no media source, so the server
+    /// takes the channel's one source rather than the item id (which a channel's source is not).
+    pub live: bool,
     /// `EnableDirectStream` + `AllowVideoStreamCopy` — let the server copy the video into a new
     /// container. Withdrawn for a source whose bitstream must not reach the panel unconverted.
     pub video_copy: bool,
@@ -832,9 +835,13 @@ impl Jf<'_> {
             allow_video_copy: ask.video_copy,
             start_ticks: ask.start_ticks,
             // Without it the server applies neither track index, so "subtitles off" goes unheard.
-            media_source_id: Some(
-                ask.media_source_id.map(ids::normalize).filter(|id| !id.is_empty()).unwrap_or_else(|| ids::normalize(&guid)),
-            ),
+            media_source_id: if ask.live {
+                None
+            } else {
+                Some(
+                    ask.media_source_id.map(ids::normalize).filter(|id| !id.is_empty()).unwrap_or_else(|| ids::normalize(&guid)),
+                )
+            },
             audio_index: ask.audio_index,
             subtitle_index: ask.subtitle_index,
             burn_subtitle: ask.burn,
@@ -985,6 +992,8 @@ impl Jf<'_> {
             start_ticks,
             ceiling: c.ceiling,
             direct_play: false,
+            // A conversion of a channel stays a channel's ask: no media source named.
+            live: prior.as_ref().is_some_and(|p| p.live_stream_id.is_some()),
             // A copied video is cut at the source's keyframes, and the playlist's durations follow
             // them only when the server could extract them (`DynamicHlsPlaylistGenerator`); the
             // player's HLS timeline is built from those durations, so an HLS rung is re-encoded.

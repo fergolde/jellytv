@@ -771,3 +771,29 @@ fn a_conversion_that_copies_the_video_declares_the_source_rate() {
     assert_eq!(encode.fps, 0.0, "a re-encode owns its rate");
     assert_eq!(encode.src_fps, copy.src_fps, "the file's rate is still the file's");
 }
+
+/// **A Live TV channel lets the server choose.** Its row knows nothing about the stream (the tuner
+/// is not open until the server is asked), so the local direct-play gate has no codecs to judge:
+/// the ask offers direct play and the server decides from the DeviceProfile, which states what the
+/// panel decodes. It names no `MediaSourceId` (a channel's source id is not its item id, and the
+/// item id there answers `NoCompatibleStream` on Jellyfin 12), and plays the opened live stream.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_live_channel_lets_the_server_choose_and_names_no_media_source() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    assert!(nj_net::net::global_init() && crate::curlio::available());
+    restore_quality(Quality::Original);
+    let lb = JfLoopback::start(live_info(), default_user());
+    let rk = jf_rk();
+    let env = ResolveEnv::snapshot(&ps, crate::stores::metadata::MetadataStore::default().view(), lb.sid, &rk);
+    let part = crate::jf::convert::live_part(JF_GUID);
+    let plan = build_stream(&rk, &part, "", "", &env);
+    let requests = lb.finish();
+    let body = playback_info_body(&requests);
+    assert_eq!(body["EnableDirectPlay"], true, "{body}");
+    assert_eq!(body["AutoOpenLiveStream"], true, "{body}");
+    assert!(body["MediaSourceId"].is_null(), "{body}");
+    assert!(plan.verdict.is_none(), "{:?}", plan.verdict);
+    assert!(plan.url.contains(&format!("LiveStreamId={LIVE_STREAM_ID}")), "{}", plan.url);
+}

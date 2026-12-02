@@ -166,7 +166,7 @@ fn live_playback_decisions_reports_and_watched_state() {
     let n = c.negotiate(&crate::catalog::PlaybackAsk {
         rk: &rk, session, media_source_id: super::convert::media_source_id(&part), audio_index: None,
         subtitle_index: None, start_ticks: 0, ceiling: None,
-        direct_play: true, video_copy: true, forced: false, burn: false, hls_segment_secs: None,
+        direct_play: true, live: false, video_copy: true, forced: false, burn: false, hls_segment_secs: None,
         caps: nj_platform::devcaps::caps(),
     }).playable().expect("negotiated");
     eprintln!("negotiated: {} video {}->{} audio {}->{}", n.method.as_str(),

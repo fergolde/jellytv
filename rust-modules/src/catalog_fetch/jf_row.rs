@@ -5,7 +5,7 @@
 //! `SeriesId`/`SeriesName`, `IndexNumber`/`ParentIndexNumber`, `ChildCount`/`RecursiveItemCount`,
 //! the image tags and `MediaSources[0]`. The row it builds is the one `parse_item` builds from the
 //! same item, field for field (graded below), so nothing a screen draws or a cache keys on moves.
-use super::{clean, PmsMovie, KIND_COLLECTION};
+use super::{clean, PmsMovie, KIND_CHANNEL, KIND_COLLECTION};
 use crate::catalog::ServerId;
 use crate::jf::models::BaseItemDto;
 use crate::jf::{convert, ids, images, ticks};
@@ -13,7 +13,7 @@ use std::os::raw::c_int;
 
 /// The item types a shelf or grid lists — `listable`'s Jellyfin spelling.
 pub(crate) fn listable(it: &BaseItemDto) -> bool {
-    matches!(it.kind.as_str(), "Movie" | "Series" | "Season" | "Episode")
+    matches!(it.kind.as_str(), "Movie" | "Series" | "Season" | "Episode" | "TvChannel")
 }
 
 /// `UserData.LastPlayedDate` as unix seconds, 0 for never — Continue Watching's merge order.
@@ -27,6 +27,7 @@ fn row_kind(jf_type: &str) -> c_int {
         "Season" => 2,
         "Episode" => 3,
         "BoxSet" => KIND_COLLECTION,
+        "TvChannel" => KIND_CHANNEL,
         _ => 0,
     }
 }
@@ -65,12 +66,12 @@ pub(crate) fn row(it: &BaseItemDto, sid: ServerId, sec: i64) -> PmsMovie {
     };
     m.unwatched = match kind {
         1 | 2 => viewed_leaves == 0 && leaves > 0,
-        KIND_COLLECTION => false,
+        KIND_COLLECTION | KIND_CHANNEL => false,
         _ => !ud.played,
     };
     m.watched = match kind {
         1 | 2 => leaves > 0 && viewed_leaves >= leaves,
-        KIND_COLLECTION => false,
+        KIND_COLLECTION | KIND_CHANNEL => false,
         _ => ud.played,
     };
     if kind == KIND_COLLECTION {
@@ -97,6 +98,12 @@ pub(crate) fn row(it: &BaseItemDto, sid: ServerId, sec: i64) -> PmsMovie {
     if let Some(source) = it.media_sources.first() {
         (m.vcodec, m.acodec) = convert::primary_codecs(source);
         m.part = convert::part_key(&it.id, source);
+    }
+    if kind == KIND_CHANNEL {
+        // A channel plays its live stream, and its caption is what is on now.
+        m.part = convert::live_part(&it.id);
+        m.summary = clean(it.current_program.as_ref().map_or("", |p| p.name.as_str()));
+        m.resume_ms = 0;
     }
     if let Some(blur) = images::ultra_blur(it).and_then(|u| u.corners()) {
         m.blur = blur;
@@ -189,5 +196,27 @@ mod tests {
         {
             assert_eq!(listable(&BaseItemDto { kind: t.into(), ..Default::default() }), ok, "{t}");
         }
+    }
+
+    /// **A Live TV channel is a row that plays.** It lists (the channel listing and Home's On Now
+    /// shelf), is the channel kind, plays from the live part (which names no media source: a
+    /// channel's source id is not its item id), captions with what is on now, and has no watched,
+    /// unwatched or resume state of its own.
+    #[test]
+    fn a_live_tv_channel_is_a_row_that_plays() {
+        let it = dto(r#"{"Id":"0123456789abcdef0123456789abcdef","Name":"NJ Test One","Type":"TvChannel",
+            "Number":"1","ImageTags":{"Primary":"logo"},
+            "CurrentProgram":{"Id":"fedcba9876543210fedcba9876543210","Name":"Test Card Hour","Type":"Program",
+              "StartDate":"2026-12-02T01:00:00.0000000Z","EndDate":"2026-12-02T02:00:00.0000000Z"},
+            "UserData":{"Played":false}}"#);
+        assert!(listable(&it));
+        let m = row(&it, ServerId::from_raw(2), 0);
+        assert_eq!(m.kind, KIND_CHANNEL);
+        assert_eq!(m.part, convert::live_part(&it.id));
+        assert!(convert::is_live_part(&m.part) && convert::media_source_id(&m.part).is_none(), "{}", m.part);
+        assert_eq!(m.title, "NJ Test One");
+        assert_eq!(m.summary, "Test Card Hour");
+        assert!(!m.thumb.is_empty(), "the channel's logo is its card");
+        assert!(!m.watched && !m.unwatched && m.resume_ms == 0 && m.dur_ns == 0);
     }
 }

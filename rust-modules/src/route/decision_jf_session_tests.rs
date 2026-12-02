@@ -293,6 +293,7 @@ fn negotiate_direct(lb: &JfLoopback) -> crate::catalog::Negotiated {
         start_ticks: 0,
         ceiling: None,
         direct_play: true,
+        live: false,
         video_copy: true,
         forced: false,
         burn: false,
@@ -573,27 +574,6 @@ fn a_playback_that_never_showed_a_picture_reports_nothing_and_ends_its_encoder()
 }
 
 // ---- Live TV ---------------------------------------------------------------------------------
-
-/// A channel's live stream as Jellyfin 12 names it (a tuner-qualified id; measured against an M3U
-/// tuner, 2026-12-02).
-const LIVE_STREAM_ID: &str = "e2329f4997b378e64ccf8fa396deb76e_af999c25a00715699361240d4c6c7a53_80aff5a2f3744077f4b412e575a5478e";
-
-/// A channel's PlaybackInfo answer as Jellyfin 12 gives it once `AutoOpenLiveStream` has opened the
-/// tuner: an `Http` source with no length or runtime, `IsInfiniteStream`, a `LiveStreamId`, and
-/// streams whose `Index` is -1 (the server probed the live stream, not a file).
-fn live_info() -> String {
-    playback_info(
-        true,
-        "ts",
-        r#"{"Type":"Video","Codec":"h264","Index":-1,"Width":1280,"Height":720},{"Type":"Audio","Codec":"aac","Index":-1,"Channels":2}"#,
-        None,
-    )
-    .replacen(
-        r#""Protocol":"File""#,
-        &format!(r#""Protocol":"Http","IsInfiniteStream":true,"RequiresOpening":true,"RequiresClosing":true,"LiveStreamId":"{LIVE_STREAM_ID}""#),
-        1,
-    )
-}
 
 fn live_closes(seen: &[JfRequest]) -> Vec<&JfRequest> {
     posts(seen, "/LiveStreams/Close")

@@ -1310,8 +1310,17 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
         .map(|p| p.bitrate)
         .filter(|&v| v > 0)
         .unwrap_or(env.src_kbps);
-    let direct_candidate = allowed.direct_play && video_dp && streamable && !part.is_empty()
-        && (audio_sel.is_some() || tracks.is_empty());
+    // A Live TV channel's row knows nothing of its stream until the server opens the tuner, so the
+    // local gates have no codecs or container to judge: offer direct play wherever the user's
+    // policy allows it, and the server decides from the DeviceProfile, which states what the panel
+    // decodes. The answer's own codecs then describe the Load (`build_stream`'s direct arm).
+    let live = crate::jf::convert::is_live_part(part);
+    let direct_candidate = if live {
+        allowed.direct_play
+    } else {
+        allowed.direct_play && video_dp && streamable && !part.is_empty()
+            && (audio_sel.is_some() || tracks.is_empty())
+    };
     // Direct play feeds the smart-DP audio pick; a conversion can carry any track (the server
     // converts what the panel cannot decode), so it carries the preference-ranked one.
     let ask_audio = if direct_candidate {
@@ -1341,6 +1350,7 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
         start_ticks: encoder_start_secs(env) * 10_000_000,
         ceiling,
         direct_play: direct_candidate || forced,
+        live,
         video_copy: !forced && !no_video_copy && allowed.remux,
         forced,
         burn: false,

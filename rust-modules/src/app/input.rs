@@ -301,6 +301,11 @@ pub(crate) unsafe fn activate_card(
     menu_play_await: &mut Option<MenuPlayAwait>,
     now: u32,
 ) {
+    if mm.kind == crate::catalog_fetch::KIND_CHANNEL {
+        // A channel has no page: pressing it is watching it.
+        play_item_now(ps, pa, mm, false, Origin::Here, hud_ms, ret.take(), pages, bridge);
+        return;
+    }
     if mm.kind == crate::catalog_fetch::KIND_COLLECTION {
         let arg = crate::screens::registry::AppArg::Content(
             collection_content_arg(mm));

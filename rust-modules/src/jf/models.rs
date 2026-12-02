@@ -245,6 +245,12 @@ pub struct BaseItemDto {
     pub premiere_date: Option<String>,
     pub date_created: Option<String>,
     pub end_date: Option<String>,
+    /// A programme's start (Live TV); `EndDate` above is its end.
+    pub start_date: Option<String>,
+    /// A Live TV channel's number as the tuner states it (`"7"`, `"7.1"`).
+    pub number: Option<String>,
+    /// A Live TV channel's programme on air now (`AddCurrentProgram=true`).
+    pub current_program: Option<Box<BaseItemDto>>,
     pub official_rating: Option<String>,
     pub community_rating: Option<f64>,
     pub critic_rating: Option<f64>,
