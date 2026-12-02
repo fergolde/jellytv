@@ -8665,6 +8665,32 @@ fn open_input_failure_note(r: c_int, lane_aborted: bool) -> String {
     }
 }
 
+/// **How long `avformat_find_stream_info` may read a body with no length** (a live channel).
+///
+/// FFmpeg's defaults cost nothing on a file read at LAN speed, but a live channel arrives in real
+/// time, so every second of probing is a second before the first picture. Measured with the bundled
+/// FFmpeg 9.0.2 on a real-time MPEG-TS (H.264 + AAC, ~2.5 Mbit/s): the defaults delivered NOTHING in
+/// 12 s. Two things held it:
+///
+/// - **The codec probe.** The TS demuxer asks for the AAC stream's codec to be confirmed by probing
+///   its packets (`probing stream 1 pp:2500`), and holds them back until it is — which it never is,
+///   because the bundled build has no raw ADTS demuxer to recognise them (`--enable-demuxer` lists
+///   containers only). So probing ran to `max_probe_packets` (2,500). The TS tables already say
+///   AAC, and that identification stands when probing gives up, so 5 is plenty.
+/// - **The analysis window.** With the codec probe bounded, the probe lasts `analyzeduration` of
+///   stream time (1 s → 0.89 s, 3 s → 2.90 s wall time): AAC's sample rate is only learnt by
+///   decoding, there is no AAC decoder here (the panel decodes it), so the audio stream is never
+///   "complete" and the window always runs out. It must still reach the first H.264/HEVC
+///   parameter sets, or the coded raster the webOS 5+ exported window needs stays 0x0: 3 s covers
+///   the 2-3 s GOPs IPTV uses. `probesize` (8 MB, 3 s at ~21 Mbit/s) bounds a high-rate channel.
+///
+/// So a channel's start-up costs ~3 s of probing. A body WITH a length keeps FFmpeg's defaults.
+const UNSIZED_PROBE: [(&std::ffi::CStr, &std::ffi::CStr); 3] = [
+    (c"max_probe_packets", c"5"),
+    (c"analyzeduration", c"3000000"),
+    (c"probesize", c"8000000"),
+];
+
 /// **How much further the VIDEO lane may run ahead while the AUDIO lane has nothing yet.**
 ///
 /// The two lanes are filled from ONE read of the file, in file order, and each has its own byte cap
@@ -9364,6 +9390,14 @@ pub(crate) fn demux(
                     break;
                 }
                 (*fmt).pb = avio;
+                if size < 0 {
+                    // A body with no length (a live channel: Jellyfin's `LiveStreamFiles`, chunked
+                    // and endless) is read at broadcast speed, so the probe is wall-clock time
+                    // before the first picture ([`UNSIZED_PROBE`]).
+                    for (key, value) in UNSIZED_PROBE {
+                        av_opt_set(fmt as *mut c_void, key.as_ptr(), value.as_ptr(), 0);
+                    }
+                }
                 let r = avformat_open_input(
                     &mut fmt,
                     std::ptr::null(),
@@ -10508,3 +10542,6 @@ mod body_heal_tests;
 #[cfg(test)]
 #[path = "ff_late_audio_tests.rs"]
 mod late_audio_tests;
+#[cfg(test)]
+#[path = "ff_live_tests.rs"]
+mod live_tests;
