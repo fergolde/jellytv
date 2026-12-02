@@ -4294,6 +4294,35 @@ fn adts_duration_ns(data: &[u8]) -> Option<i64> {
     )
 }
 
+/// **The ADTS frame clock of a direct-play audio lane.** MPEG-TS carries AAC as PES packets of
+/// several ADTS frames, and only the PES carries a timestamp: libavformat's parser splits it into
+/// frames and stamps the first. It would interpolate the rest from each frame's duration, but that
+/// needs the stream's sample rate, which `avformat_find_stream_info` learns by DECODING, and the
+/// bundled FFmpeg has no AAC decoder (the panel decodes AAC). So the other frames arrive with no
+/// timestamp at all, and `pts_ns` used to stamp them 0: on a live channel 505 of 577 audio AUs in
+/// 12 s. Each ADTS header states its own rate and block count, so a frame with no timestamp is the
+/// previous frame's time plus the previous frame's duration. A frame with no timestamp and nothing
+/// before it to count from cannot be placed and is dropped (`None`), never stamped 0; a frame that
+/// is not ADTS passes its own timestamp through. [`reset`](Self::reset) at every seek.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct AdtsClock {
+    /// The previous frame's time and duration: where the next frame starts.
+    next_ns: Option<i64>,
+}
+
+impl AdtsClock {
+    /// The time of `frame`, whose container timestamp is `raw_ns`.
+    fn stamp(&mut self, raw_ns: Option<i64>, frame: &[u8]) -> Option<i64> {
+        let at = raw_ns.or(self.next_ns.filter(|_| packet_has_adts(frame)))?;
+        self.next_ns = adts_duration_ns(frame).map(|d| at.saturating_add(d));
+        Some(at)
+    }
+
+    fn reset(&mut self) {
+        self.next_ns = None;
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum HlsExit {
     Aborted,
@@ -9486,6 +9515,11 @@ pub(crate) fn demux(
                 } else {
                     None
                 };
+                // AAC that arrives ALREADY ADTS-framed (MPEG-TS): fed verbatim, its frames timed
+                // by [`AdtsClock`] where the PES did not stamp them.
+                let ts_adts_audio = aac_adts.is_none()
+                    && ai >= 0
+                    && (*stream_codecpar(*streams.add(ai as usize))).codec_id == AV_CODEC_ID_AAC;
                 let dts_audio = ai >= 0 && std::ffi::CStr::from_ptr(avcodec_get_name(
                     (*stream_codecpar(*streams.add(ai as usize))).codec_id
                 )).to_bytes() == b"dts";
@@ -9730,6 +9764,7 @@ pub(crate) fn demux(
                 // engine's audio lead-in has been pushed, then released as the consumer drains.
                 // Restarted (and the lane's grant withdrawn) by every seek and at loop exit.
                 let mut headroom = PreAudioHeadroom::default();
+                let mut adts_clock = AdtsClock::default();
                 SHARED.first_audio_pts.store(i64::MIN, Ordering::Release);
                 // INNER read loop
                 loop {
@@ -9792,6 +9827,7 @@ pub(crate) fn demux(
                         }
                         carrier.reset();
                         mat.reset();
+                        adts_clock.reset();
                         crate::player::es_carrier::clear();
                     }
                     let r = av_read_frame(fmt, pkt);
@@ -9906,7 +9942,24 @@ pub(crate) fn demux(
                         headroom.video_pushed(pts);
                     } else if si == ai && FEED_AUDIO.load(Ordering::Relaxed) {
                         let ast = *streams.add(ai as usize);
-                        let pts = pts_ns(pkt, ast);
+                        let pts = if ts_adts_audio && converter.is_none() {
+                            // Already ADTS-framed (MPEG-TS): a frame the PES did not stamp takes
+                            // the frame clock's time ([`AdtsClock`]); one it cannot place is dropped.
+                            let frame: &[u8] = if (*pkt).data.is_null() {
+                                &[]
+                            } else {
+                                std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize)
+                            };
+                            match adts_clock.stamp(pts_ns_opt(pkt, ast), frame) {
+                                Some(t) => t,
+                                None => {
+                                    av_packet_unref(pkt);
+                                    continue;
+                                }
+                            }
+                        } else {
+                            pts_ns(pkt, ast)
+                        };
                         // The access units this packet becomes, each with its content time: one
                         // reframed or verbatim packet for audio the pipeline decodes, or the AC-3
                         // frames the converter finished (none while it fills a frame).
