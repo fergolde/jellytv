@@ -161,7 +161,7 @@ extern "C" {
     // `tools/fwcompat.py --lib libSDL2-2.0.so.0 --grep TextInput` finds the whole family exported
     // by all 14 firmware inventories, so there is nothing here for a runtime bind to tolerate.
     //
-    // `pub(crate)` on these five alone because `crate::textinput` owns this seam and is the only
+    // `pub(crate)` on these alone because `crate::textinput` owns this seam and is the only
     // caller; the declarations stay here with the rest of SDL rather than being duplicated into a
     // second `extern` block, where a signature could drift from this one unnoticed.
     //
@@ -175,6 +175,11 @@ extern "C" {
     pub(crate) fn SDL_StopTextInput();
     pub(crate) fn SDL_IsTextInputActive() -> c_int;
     pub(crate) fn SDL_HasScreenKeyboardSupport() -> c_int;
+    /// `textinput::start` drains the Wayland connection with two of these before raising the panel
+    /// (LG's first raise reads an unzeroed record otherwise; `textinput.rs` has the account).
+    /// Exported by all 14 firmware inventories (`tools/fwcompat.py --lib libSDL2-2.0.so.0`).
+    #[allow(dead_code)]
+    pub(crate) fn SDL_PumpEvents();
     /// LG's `WebOSIsScreenKeyboardShown`, the fourth of the four hooks its Wayland driver installs.
     /// Exported by all 14 inventories, and **it does not answer the question its name asks** on this
     /// firmware — `textinput`'s note has the measurement and what replaced it. Declared, unused, and

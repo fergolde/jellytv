@@ -20,7 +20,7 @@
 //! about whether the PANEL rises, though — those are stock public API in every SDL2 build — so
 //! [`available`] probes at runtime rather than assuming.
 //!
-//! ## Three traps, all of them silent
+//! ## Four traps, all of them silent
 //!
 //! 1. **The event is shifted.** webOS inserts a `Uint32 inputSource` at `+12`, so the UTF-8 text
 //!    starts at **+16**, not the `+12` the vendored `include/SDL2/SDL_events.h` declares. That
@@ -38,6 +38,10 @@
 //!    reproduced on webOS 7.4). The community fix is in webosbrew's bundled SDL fork; we call the
 //!    TV's own, so we get the bug with no patch. `SDL_SetTextInputRect` is a no-op here too —
 //!    open and close, no positioning.
+//! 4. **The first raise can crash inside LG's SDL** unless the Wayland connection is idle: its
+//!    keyboard record is read before the compositor's reply has filled it (upstream PlxNative
+//!    #1608, read from the 4.10.2 firmware). [`start`] pumps twice before raising; the comment
+//!    there has the mechanism.
 //!
 //! Everything above was re-verified before it was written, against artefacts rather than memory:
 //! `tools/fwcompat.py --lib libSDL2-2.0.so.0 --grep TextInput` (the family, on all 14 images),
@@ -86,14 +90,16 @@
 use crate::app::SDL_WINDOW_INPUT_FOCUS;
 #[cfg(not(test))]
 use crate::app::{
-    SDL_GetWindowFlags, SDL_HasScreenKeyboardSupport, SDL_StartTextInput, SDL_StopTextInput,
+    SDL_GetWindowFlags, SDL_HasScreenKeyboardSupport, SDL_PumpEvents, SDL_StartTextInput,
+    SDL_StopTextInput,
 };
 #[cfg(test)]
 use host_test_sdl::{
-    SDL_GetWindowFlags, SDL_HasScreenKeyboardSupport, SDL_StartTextInput, SDL_StopTextInput,
+    SDL_GetWindowFlags, SDL_HasScreenKeyboardSupport, SDL_PumpEvents, SDL_StartTextInput,
+    SDL_StopTextInput,
 };
 
-/// The four SDL entry points this module calls, stubbed for the HOST TEST BINARY only.
+/// The SDL entry points this module calls, stubbed for the HOST TEST BINARY only.
 ///
 /// `cargo test --lib` links a Mach-O binary against no SDL at all, and unlike every other SDL user
 /// in this crate these calls are reachable from ordinary `pub(crate)` functions that a test can
@@ -119,8 +125,20 @@ mod host_test_sdl {
     pub(super) unsafe fn SDL_HasScreenKeyboardSupport() -> c_int {
         0
     }
-    pub(super) unsafe fn SDL_StartTextInput() {}
-    pub(super) unsafe fn SDL_StopTextInput() {}
+    pub(super) unsafe fn SDL_StartTextInput() {
+        CALLS.with(|c| c.borrow_mut().push("SDL_StartTextInput"));
+    }
+    pub(super) unsafe fn SDL_StopTextInput() {
+        CALLS.with(|c| c.borrow_mut().push("SDL_StopTextInput"));
+    }
+    pub(super) unsafe fn SDL_PumpEvents() {
+        CALLS.with(|c| c.borrow_mut().push("SDL_PumpEvents"));
+    }
+    thread_local! {
+        /// The SDL calls this thread made, in order, so a test can read what [`super::start`]
+        /// asked of the driver.
+        pub(super) static CALLS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
 }
 use nj_base::eventlog::log;
 use std::os::raw::{c_int, c_void};
@@ -247,6 +265,16 @@ pub(crate) fn start() {
                 None => "?".into(), // bind() was never called — a boot-order bug, not a TV fact
             }
         ));
+        // Trap 4: LG's first raise (webOS 4.x, `libSDL2-2.0.so.0.4.1`) `malloc`s its keyboard record
+        // unzeroed and fills its text-model factory from a single `wl_display_dispatch`, with no
+        // round trip; if other events are already queued, that dispatch handles them instead of
+        // the compositor's registry reply and the next call marshals through uninitialised heap
+        // (`wl_proxy_marshal_constructor`). Two pumps leave the queue and the socket empty first:
+        // the first dispatches what is queued, the second what was waiting on the socket. Read
+        // from the 4.10.2 firmware by upstream PlxNative (#1608); 4.4.2 and 4.10.0 ship the same
+        // 567-symbol SDL. The events pumped stay in SDL's queue for the frame's own poll.
+        SDL_PumpEvents();
+        SDL_PumpEvents();
         SDL_StartTextInput();
     }
 }
@@ -502,6 +530,24 @@ mod tests {
     /// +12, so the text is at +16 on the television and at +12 on a desktop. A single hard-coded
     /// offset does not fail loudly on the wrong platform — it reads four bytes of `windowID` (or
     /// of the text's own head) and commits plausible garbage into the search field.
+    /// **The first raise drains the Wayland connection** (upstream PlxNative #1608). LG's
+    /// `WebOSShowScreenKeyboard` (webOS 4.x, `libSDL2-2.0.so.0.4.1`) `malloc`s its keyboard record
+    /// unzeroed and fills its text-model factory from ONE `wl_display_dispatch`, with no round trip.
+    /// When unrelated events are already queued, that dispatch handles them and never sees the
+    /// compositor's registry reply, and the next call marshals through uninitialised heap. Two
+    /// pumps first leave the queue and the socket empty: the first dispatches what is queued, the
+    /// second what was waiting on the socket.
+    #[test]
+    fn the_keyboard_rises_only_after_two_pumps() {
+        let _g = BUF.lock().unwrap_or_else(|e| e.into_inner());
+        stop();
+        host_test_sdl::CALLS.with(|c| c.borrow_mut().clear());
+        start();
+        let calls = host_test_sdl::CALLS.with(|c| c.borrow().clone());
+        stop();
+        assert_eq!(calls, ["SDL_PumpEvents", "SDL_PumpEvents", "SDL_StartTextInput"]);
+    }
+
     #[test]
     fn the_text_decodes_at_both_platforms_offsets() {
         assert_eq!(decode_text_at(&ev_with(16, b"webos"), 16), "webos");

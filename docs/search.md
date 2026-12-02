@@ -274,7 +274,7 @@ That symbol table says nothing about whether the **panel actually rises**, thoug
 public API in every SDL2 build ever made. `textinput::available()` therefore probes at runtime rather
 than assuming.
 
-### Three traps
+### Four traps
 
 **1. The event is SHIFTED, and the vendored header lies about it.**
 
@@ -313,6 +313,20 @@ positioning.
 
 This is a real constraint on the interaction design, not a footnote: the screen must not treat
 "dismiss and raise again" as a normal gesture, because on some firmwares it is a one-way door.
+
+**4. The first raise can crash inside LG's SDL unless the Wayland connection is idle.**
+
+Intermittent, LG's bug, and reachable from any first `SDL_StartTextInput` of a process. Upstream
+PlxNative read it from the 05.40.97 firmware (webOS 4.10.2, `libSDL2-2.0.so.0.4.1`; #1608): on the
+first raise `WebOSShowScreenKeyboard` `malloc`s its keyboard record without zeroing it, adds a
+registry listener (the only writer of the record's text-model factory) and calls
+`wl_display_dispatch` once, with no round trip, then reads the factory. When unrelated events are
+already queued, that dispatch handles them and returns before the compositor's reply, so the next
+call (`wl_proxy_marshal_constructor`) dereferences uninitialised heap. `textinput::start` therefore
+calls `SDL_PumpEvents` twice before raising: the first dispatches what is queued, the second what
+was waiting on the socket. `SDL_PumpEvents` is exported on all 14 firmware inventories, and 4.4.2
+and 4.10.0 ship the same 567-symbol SDL. The pumped events stay in SDL's queue for the frame's own
+poll; the simulator is unaffected.
 
 ### On the simulator, which is a different keyboard stack entirely
 
