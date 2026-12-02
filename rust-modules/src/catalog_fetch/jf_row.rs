@@ -219,4 +219,23 @@ mod tests {
         assert!(!m.thumb.is_empty(), "the channel's logo is its card");
         assert!(!m.watched && !m.unwatched && m.resume_ms == 0 && m.dur_ns == 0);
     }
+
+    /// Many tuners (an IPTV playlist with no `tvg-logo`) give a channel no image. A film without a
+    /// poster stays off Home, but a channel still reaches its shelf: its name is the card.
+    #[test]
+    fn a_channel_without_a_logo_still_reaches_home() {
+        let channel = dto(r#"{"Id":"0123456789abcdef0123456789abcdef","Name":"No Logo","Type":"TvChannel"}"#);
+        let film = dto(r#"{"Id":"1123456789abcdef0123456789abcdef","Name":"No Poster","Type":"Movie"}"#);
+        let shelf = crate::jf::JfShelf {
+            identifier: "home.livetv.onnow".into(),
+            title: "On Now".into(),
+            key: String::new(),
+            section: 0,
+            library: String::new(),
+            items: vec![channel, film],
+        };
+        let built = super::super::project_jf(&[shelf], &[], ServerId::from_raw(2));
+        let titles: Vec<&str> = built.shelves[0].items.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(titles, ["No Logo"]);
+    }
 }

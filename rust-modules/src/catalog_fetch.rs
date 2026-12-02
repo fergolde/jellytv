@@ -881,7 +881,8 @@ fn project_jf(
     let keep = |it: &crate::jf::models::BaseItemDto, sec: i64| {
         if !jf_row::listable(it) { return None; }
         let m = jf_row::row(it, sid, sec);
-        (!m.title.is_empty() && !m.thumb.is_empty()).then_some(m)
+        // A channel's name is its card when its tuner gave it no logo.
+        (!m.title.is_empty() && (!m.thumb.is_empty() || m.kind == KIND_CHANNEL)).then_some(m)
     };
     let mut out = SourceBuild::default();
     out.cw = cw.iter()

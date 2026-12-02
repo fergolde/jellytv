@@ -31,6 +31,23 @@ pub struct JfShelf {
     pub items: Vec<BaseItemDto>,
 }
 
+/// Home's Live TV shelf: the server's channels with what each has on now ([`live_shelf`]).
+pub const LIVE_SHELF: &str = "home.livetv.onnow";
+
+/// The On Now shelf for `channels`, or none when the server has no channel for this user (Live TV
+/// off, no tuner, or not enabled for them). Its title is English, like the other server-built shelf
+/// titles; `catalog::hub_title` keeps a title it has no translation for.
+pub fn live_shelf(channels: Vec<BaseItemDto>) -> Option<JfShelf> {
+    (!channels.is_empty()).then(|| JfShelf {
+        identifier: LIVE_SHELF.into(),
+        title: "On Now".into(),
+        key: String::new(),
+        section: 0,
+        library: String::new(),
+        items: channels,
+    })
+}
+
 /// One page of a library listing.
 #[derive(Default)]
 pub struct JfPage {
@@ -676,7 +693,15 @@ impl<'a> Jf<'a> {
         let uid = self.user_id()?;
         let views: QueryResult<BaseItemDto> = self.get(&Q::new("/UserViews").s("userId", &uid).build())?;
         // One `/Items/Latest` per library, asked together; the shelves keep the libraries' order.
-        let latest = std::thread::scope(|s| {
+        let (latest, channels) = std::thread::scope(|s| {
+            // The Live TV channels, asked beside the libraries: with what is on now, in the
+            // server's channel order. A server without Live TV answers with none (or an error),
+            // and Home simply has no On Now shelf.
+            let channels = nj_base::task::beside(s, "home-livetv", || -> Option<QueryResult<BaseItemDto>> {
+                self.get(&Q::new("/LiveTv/Channels").s("userId", &uid).b("AddCurrentProgram", true)
+                    .i("Limit", count).b("EnableUserData", false).s("ImageTypeLimit", "1")
+                    .s("EnableImageTypes", "Primary").build())
+            });
             let asks: Vec<_> = views.items.iter().filter_map(|v| {
                 let sec = convert::section(v)?;
                 let parent = ids::normalize(&v.id);
@@ -688,9 +713,11 @@ impl<'a> Jf<'a> {
                         .s("EnableImageTypes", "Primary,Backdrop,Logo,Thumb").build())
                 })))
             }).collect();
-            asks.into_iter().map(|(sec, ask)| (sec, ask.finish())).collect::<Vec<_>>()
+            (asks.into_iter().map(|(sec, ask)| (sec, ask.finish())).collect::<Vec<_>>(), channels.finish())
         });
-        let mut out = Vec::new();
+        // On Now leads the shelves: it is what is on now, and the libraries' newest are still there
+        // below it.
+        let mut out: Vec<JfShelf> = live_shelf(channels.map(|r| r.items).unwrap_or_default()).into_iter().collect();
         for (sec, latest) in latest {
             let section: i64 = sec.key.parse().unwrap_or(0);
             let (identifier, type_num) = match sec.kind.as_str() {
@@ -977,6 +1004,20 @@ fn played_after(last: &str, seen: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server with Live TV channels gets an On Now shelf of them; one with none (Live TV off,
+    /// no tuner, or a user it is not enabled for) gets no shelf at all.
+    #[test]
+    fn channels_make_an_on_now_shelf_and_none_make_nothing() {
+        assert!(live_shelf(Vec::new()).is_none());
+        let ch: BaseItemDto = serde_json::from_str(
+            r#"{"Id":"0123456789abcdef0123456789abcdef","Name":"NJ Test One","Type":"TvChannel"}"#,
+        ).expect("fixture parses");
+        let shelf = live_shelf(vec![ch]).expect("a shelf");
+        assert_eq!(shelf.identifier, LIVE_SHELF);
+        assert_eq!(shelf.title, "On Now");
+        assert_eq!((shelf.items.len(), shelf.section), (1, 0));
+    }
 
     fn deck_item(id: &str, series: Option<&str>, last: Option<&str>) -> BaseItemDto {
         BaseItemDto {
