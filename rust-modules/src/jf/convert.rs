@@ -44,19 +44,26 @@ fn item_kind(it: &BaseItemDto) -> &'static str {
     }
 }
 
-/// What a mixed ("Mixed Movies and Shows") library lists: films, series and plain videos.
-pub const MIXED_ITEM_TYPES: &str = "Movie,Series,Video";
+/// What a mixed ("Mixed Movies and Shows") library lists: films, series, plain videos and
+/// music videos. Concert/recital libraries whose items carry no downloaded metadata arrive as
+/// `Video`/`MusicVideo`, so the mixed query names them too rather than only what a fully
+/// identified library holds.
+pub const MIXED_ITEM_TYPES: &str = "Movie,Series,Video,MusicVideo";
 
 /// What a library view holds, as `IncludeItemTypes`, or `None` for a view this client does not
 /// browse. A mixed library is a `CollectionFolder` with no `CollectionType` (issue #35); Home Videos
-/// and Music Videos hold `Video` / `MusicVideo` items, never `Movie` (issue #38).
+/// and Music Videos hold `Video` / `MusicVideo` items, never `Movie` (issue #38). A
+/// `CollectionFolder` whose `CollectionType` names nothing this client enumerates (documentaries,
+/// "other", concerts filed outside the four known types, or a bare `Some("")` the server sent
+/// instead of null) is still a browsable folder of videos, so it lists the mixed set rather than
+/// vanishing from `/library/sections` — only a view that is not a folder at all is declined.
 pub fn view_item_types(view: &BaseItemDto) -> Option<&'static str> {
     match view.collection_type.as_deref() {
         Some("movies") => Some("Movie"),
         Some("tvshows") => Some("Series"),
         Some("homevideos") => Some("Video"),
         Some("musicvideos") => Some("MusicVideo"),
-        None if view.kind == "CollectionFolder" => Some(MIXED_ITEM_TYPES),
+        _ if view.kind == "CollectionFolder" => Some(MIXED_ITEM_TYPES),
         _ => None,
     }
 }
@@ -789,7 +796,8 @@ mod tests {
         let typed = |t: Option<&str>| BaseItemDto { id: "eeeeeeeeeeeee000000000000000000f".into(),
             kind: "CollectionFolder".into(), collection_type: t.map(Into::into), ..Default::default() };
         for (t, assorted) in [(Some("movies"), false), (Some("tvshows"), false), (Some("homevideos"), true),
-            (Some("musicvideos"), true), (None, true)] {
+            (Some("musicvideos"), true), (None, true), (Some(""), true), (Some("unknown"), true),
+            (Some("documentaries"), true)] {
             assert_eq!(section(&typed(t)).unwrap().assorted, assorted, "{t:?}");
         }
     }
@@ -803,7 +811,11 @@ mod tests {
         assert_eq!(lists(&view("CollectionFolder", Some("tvshows"))), "Series");
         assert_eq!(lists(&view("CollectionFolder", Some("homevideos"))), "Video");
         assert_eq!(lists(&view("CollectionFolder", Some("musicvideos"))), "MusicVideo");
-        assert_eq!(lists(&view("CollectionFolder", None)), "Movie,Series,Video");
+        assert_eq!(lists(&view("CollectionFolder", None)), "Movie,Series,Video,MusicVideo");
+        assert_eq!(lists(&view("CollectionFolder", Some(""))), "Movie,Series,Video,MusicVideo",
+            "a folder the server typed as nothing still lists videos");
+        assert_eq!(lists(&view("CollectionFolder", Some("unknown"))), "Movie,Series,Video,MusicVideo",
+            "documentaries/other/concert folders stay browsable without metadata");
         assert_eq!(listing_item_types(None, None), "Movie", "an unread view is not a mixed library");
         assert_eq!(listing_item_types(Some("Episode"), Some(&view("CollectionFolder", None))), "Episode",
             "an explicit type filter wins");
