@@ -154,3 +154,116 @@ fn the_play_automatically_retry_resolves_under_auto_not_the_failed_force() {
     assert_eq!(retry_context_with(&ps, 123, Some(DirectPlayMode::Auto)).direct_play_mode, DirectPlayMode::Auto);
     assert_eq!(retry_context_with(&ps, 123, Some(DirectPlayMode::Auto)).resume_ns, 123);
 }
+
+// ---- a server that converts nothing (AIOStreams) -----------------------------------------------
+
+/// One resolve against a server that converts nothing (`SupportsTranscoding:false`, no
+/// `TranscodingUrl`) whose item's video is `vcodec` and whose one audio track is `acodec` — blank
+/// where AIOStreams' file-name guess found nothing.
+#[cfg(feature = "devtriggers")]
+fn resolve_no_conversion(vcodec: &str, acodec: &str, configure: impl FnOnce(&mut ResolveEnv)) -> Plan {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    assert!(nj_net::net::global_init());
+    let audio = if acodec.is_empty() { String::new() } else { format!(r#","Codec":"{acodec}""#) };
+    let streams = format!(r#"{{"Type":"Video","Codec":"{vcodec}","Index":0}},{{"Type":"Audio","Index":1{audio}}}"#);
+    let info = playback_info(true, "mkv", &streams, None)
+        .replace(r#""SupportsTranscoding":true"#, r#""SupportsTranscoding":false"#);
+    let lb = JfLoopback::start(info, user_config(None, true, None, "Default"));
+    let rk = jf_rk();
+    let mut env = ResolveEnv::snapshot(&ps, crate::stores::metadata::MetadataStore::default().view(), lb.sid, &rk);
+    let mut track = eac3_track();
+    track.id = 2;
+    track.codec = acodec.into();
+    track.profile = String::new();
+    let mut item = fourk_item(lb.sid, vec![track]);
+    item.rk = rk.clone();
+    item.width = 1920;
+    item.height = 1080;
+    env.cached_item = Some(item);
+    configure(&mut env);
+    let part = format!("/Videos/{JF_GUID}/stream.mkv?static=true&MediaSourceId={JF_GUID}");
+    let plan = build_stream(&rk, &part, vcodec, acodec, &env);
+    let _ = lb.finish();
+    plan
+}
+
+#[cfg(feature = "devtriggers")]
+fn refused_no_delivery(plan: &Plan) -> bool {
+    plan.url.is_empty() && plan.verdict == Some(PlayVerdict::Server(crate::catalog::Refusal::NoDeliveryMethod))
+}
+
+/// The AIOStreams case: the audio states no codec, so the local gate cannot prove direct play and
+/// asks for a conversion; the server has none to give, and the file plays as it is.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_source_declined_only_for_a_blank_audio_codec_plays_directly_from_a_server_that_converts_nothing() {
+    let plan = resolve_no_conversion("hevc", "", |_| {});
+    assert!(plan.url.contains("static=true"), "{} {:?}", plan.url, plan.verdict);
+    assert!(plan.verdict.is_none(), "{:?}", plan.verdict);
+}
+
+/// The user's Disabled setting is an instruction, not a missing fact: it still ends in the
+/// server's refusal rather than a direct play.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn disabled_direct_play_still_refuses_on_a_server_that_converts_nothing() {
+    let plan = resolve_no_conversion("hevc", "", |env| env.direct_play_mode = DirectPlayMode::Disabled);
+    assert!(refused_no_delivery(&plan), "{} {:?}", plan.url, plan.verdict);
+}
+
+/// A video codec the panel cannot decode is a real incompatibility, however blank the audio is.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_known_unsupported_video_codec_still_refuses_on_a_server_that_converts_nothing() {
+    for vcodec in ["vc1", "mpeg2video"] {
+        let plan = resolve_no_conversion(vcodec, "", |_| {});
+        assert!(refused_no_delivery(&plan), "{vcodec}: {} {:?}", plan.url, plan.verdict);
+    }
+}
+
+/// A KNOWN audio codec the panel refuses is a decline, not a gap.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_known_refused_audio_codec_still_refuses_on_a_server_that_converts_nothing() {
+    let plan = resolve_no_conversion("hevc", "truehd", |_| {});
+    assert!(refused_no_delivery(&plan), "{} {:?}", plan.url, plan.verdict);
+}
+
+/// An explicit quality rung the source cannot be shown to fit is the user's instruction too.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn an_explicit_quality_rung_still_refuses_on_a_server_that_converts_nothing() {
+    let plan = resolve_no_conversion("hevc", "", |env| env.quality = Quality::P480);
+    assert!(refused_no_delivery(&plan), "{} {:?}", plan.url, plan.verdict);
+}
+
+/// A relay forbids shipping the file's own bytes, whatever the server can or cannot convert.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_relay_still_refuses_on_a_server_that_converts_nothing() {
+    let plan = resolve_no_conversion("hevc", "", |env| {
+        crate::catalog::client_for(env.sid).unwrap().set_link(crate::catalog::probe::Location::Relay);
+    });
+    assert!(refused_no_delivery(&plan), "{} {:?}", plan.url, plan.verdict);
+}
+
+#[test]
+fn only_a_blank_codec_makes_a_decline_unproven() {
+    let blank = crate::metadata::Stream { codec: String::new(), ..Default::default() };
+    let truehd = crate::metadata::Stream { codec: "truehd".into(), ..Default::default() };
+    let blank_tracks = [blank.clone()];
+    let base = Unproven {
+        allowed: true, streamable: true, video_dp: true, vcodec: "hevc", dv_refused: false,
+        audio_dp: false, tracks: &blank_tracks,
+    };
+    assert!(direct_play_unproven(&base), "blank audio, everything else passes");
+    assert!(!direct_play_unproven(&Unproven { allowed: false, ..base }), "Disabled / relay / rung");
+    assert!(!direct_play_unproven(&Unproven { streamable: false, ..base }), "container");
+    assert!(!direct_play_unproven(&Unproven { video_dp: false, vcodec: "vc1", ..base }), "known video codec");
+    assert!(direct_play_unproven(&Unproven { video_dp: false, vcodec: "", audio_dp: true, ..base }), "blank video");
+    assert!(!direct_play_unproven(&Unproven { video_dp: false, vcodec: "", dv_refused: true, audio_dp: true, ..base }), "DV refusal");
+    let mixed = [blank, truehd];
+    assert!(!direct_play_unproven(&Unproven { tracks: &mixed, ..base }), "a known refused track beside a blank one");
+    assert!(!direct_play_unproven(&Unproven { audio_dp: true, tracks: &[], ..base }), "nothing unknown");
+}

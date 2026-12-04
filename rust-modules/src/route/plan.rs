@@ -1351,6 +1351,16 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
         ceiling,
         direct_play: direct_candidate || forced,
         live,
+        direct_unproven: !direct_candidate && !forced && direct_play_unproven(&Unproven {
+            allowed: allowed.direct_play
+                && quality_policy(playback_quality, true, env.src_kbps, src_w, src_h).direct_play,
+            streamable: streamable && !part.is_empty(),
+            video_dp,
+            vcodec,
+            dv_refused: dv.refusal().is_some(),
+            audio_dp: audio_sel.is_some() || tracks.is_empty(),
+            tracks,
+        }),
         video_copy: !forced && !no_video_copy && allowed.remux,
         forced,
         burn: false,
@@ -1837,6 +1847,45 @@ pub(super) fn video_feed_supported(
         || (vcodec == "av1" && caps.av1)
         || (vcodec == "vp9" && caps.vp9))
         && dv.refusal().is_none()
+}
+
+/// The facts [`direct_play_unproven`] weighs, each already decided by `build_stream`'s own gates.
+#[derive(Clone, Copy)]
+pub(super) struct Unproven<'a> {
+    /// The user's Direct Play setting, the link policy and an explicit quality rung all allow it
+    /// (`direct_play_policy`, `quality_policy` — Auto counts as unbounded here, as it does for
+    /// direct play everywhere in the Jellyfin path).
+    pub allowed: bool,
+    /// The container streams and there is a part to open.
+    pub streamable: bool,
+    /// [`video_direct_plays`]' answer.
+    pub video_dp: bool,
+    pub vcodec: &'a str,
+    /// The Dolby Vision gate refused the file.
+    pub dv_refused: bool,
+    /// A direct-playable audio track was picked, or the item lists none.
+    pub audio_dp: bool,
+    pub tracks: &'a [crate::metadata::Stream],
+}
+
+/// PURE: was direct play declined ONLY because the source does not say what it holds?
+///
+/// True when every gate that could decide passed and the one that failed failed on a BLANK codec:
+/// the video names none, or no audio track names one. A server that converts nothing
+/// (`jf::playback::Ask::direct_unproven`) then plays the file rather than refusing. Any real
+/// decline keeps it false: the user's Disabled setting, a relay, an explicit rung the source
+/// exceeds, a container the pipeline cannot stream, a KNOWN codec the panel cannot decode (VC-1,
+/// MPEG-2, TrueHD), or a Dolby Vision refusal. Audio is all-or-nothing: one track with a known,
+/// refused codec beside blank ones is a decline, not a gap — the server's default could be it.
+pub(super) fn direct_play_unproven(f: &Unproven<'_>) -> bool {
+    let blank = |c: &str| c.trim().is_empty();
+    let video_unknown = blank(f.vcodec) && !f.dv_refused;
+    let audio_unknown = !f.tracks.is_empty() && f.tracks.iter().all(|t| blank(&t.codec));
+    f.allowed
+        && f.streamable
+        && (f.video_dp || video_unknown)
+        && (f.audio_dp || audio_unknown)
+        && (video_unknown || audio_unknown)
 }
 
 pub(super) fn direct_play_policy(mode: DirectPlayMode, policy: crate::catalog::LinkPolicy) -> crate::catalog::LinkPolicy {

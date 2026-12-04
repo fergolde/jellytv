@@ -97,6 +97,13 @@ pub struct Ask<'a> {
     /// A Live TV channel ([`convert::is_live_part`]): the ask names no media source, so the server
     /// takes the channel's one source rather than the item id (which a channel's source is not).
     pub live: bool,
+    /// Direct play was withheld ONLY for want of facts: the source states no codec for its video
+    /// or for any of its audio tracks, and nothing else — the user's Direct Play setting, the link,
+    /// an explicit quality rung, the container, a known codec the panel cannot decode or the Dolby
+    /// Vision gate — declined it (`route::plan::direct_play_unproven`). Meaningful only beside
+    /// `direct_play: false`. It lets a server that converts nothing play the file directly rather
+    /// than refuse; it never overrides a decline the route actually made.
+    pub direct_unproven: bool,
     /// `EnableDirectStream` + `AllowVideoStreamCopy` — let the server copy the video into a new
     /// container. Withdrawn for a source whose bitstream must not reach the panel unconverted.
     pub video_copy: bool,
@@ -875,7 +882,31 @@ impl Jf<'_> {
         let v = pick(src, "Video", None);
         let a = pick(src, "Audio", ask.audio_index);
         let audio_index = ask.audio_index.or(a.map(|s| s.index));
-        let direct = ask.direct_play && src.supports_direct_play;
+        // **A server that converts nothing leaves direct play as the only delivery — but only for a
+        // decline made for want of facts.** AIOStreams' sources are remote files it never
+        // transcodes (`SupportsTranscoding: false`, no `TranscodingUrl`), and its stream metadata
+        // is often a guess from the file name — audio tracks with no codec at all — so the local
+        // gate declines direct play because it cannot tell, not because the file is incompatible.
+        // Asking for a conversion then has no answer, and the play used to end `NoDeliveryMethod`.
+        // Play the file instead: the player probes the real streams. `direct_unproven` is the
+        // route saying that was the ONLY reason; a decline for the user's Direct Play setting, the
+        // link, a quality rung or a codec the panel cannot decode still refuses here, as does a
+        // Jellyfin account with transcoding disabled. Not when the source needs headers the static
+        // stream drops either — that is why direct play was withdrawn.
+        let converts = src.transcoding_url.as_deref().is_some_and(|u| !u.is_empty());
+        let only_direct = !ask.direct_play
+            && ask.direct_unproven
+            && !ask.forced
+            && src.supports_direct_play
+            && !converts
+            && dropped.is_empty();
+        if only_direct {
+            nj_base::eventlog::log(&format!(
+                "jf: source {} offers no conversion; playing it directly",
+                ids::normalize(&src.id),
+            ));
+        }
+        let direct = (ask.direct_play || only_direct) && src.supports_direct_play;
         let mut reasons = Vec::new();
         let (method, path, video, audio) = if direct {
             let path = with_play_session(&direct_path(&guid, src), &play_session_id);
@@ -998,6 +1029,8 @@ impl Jf<'_> {
             direct_play: false,
             // A conversion of a channel stays a channel's ask: no media source named.
             live: prior.as_ref().is_some_and(|p| p.live_stream_id.is_some()),
+            // A re-negotiation of a conversion already playing: never a fallback to the file.
+            direct_unproven: false,
             // A copied video is cut at the source's keyframes, and the playlist's durations follow
             // them only when the server could extract them (`DynamicHlsPlaylistGenerator`); the
             // player's HLS timeline is built from those durations, so an HLS rung is re-encoded.
