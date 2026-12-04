@@ -2173,6 +2173,10 @@ pub struct SubtitleOffsets {
 #[serde(default)]
 pub struct SubtitleOffsetEntry {
     pub machine_id: String,
+    /// The item's stable identity: for a Jellyfin item its normalized GUID
+    /// (`route::decision::subtitle_offset_key`), never the per-process ratingKey, which can name a
+    /// different item after a restart. Entries written by earlier builds hold the ratingKey and are
+    /// refiled on their next edit. The field keeps its name so stored records still parse.
     pub rating_key: String,
     pub offset_ms: i64,
     #[serde(flatten, default, skip_serializing_if = "OpaqueExtensions::is_empty")]

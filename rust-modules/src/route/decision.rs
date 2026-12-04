@@ -6673,7 +6673,7 @@ fn request_play_inner(
 /// resolved again with the subtitle it had (`RetryContext::sub_sid`, applied to the resolve env
 /// below), so the timing offset tuned against that subtitle is carried with it. A genuinely NEW
 /// request (no retry) instead resumes whatever this profile last tuned for THIS item, if anything
-/// (`Session::subtitle_offset_for`, keyed by machine id + ratingKey, never by track — a track
+/// (`Session::subtitle_offset_for`, keyed by machine id + the item's GUID ([`subtitle_offset_key`]), never by track — a track
 /// CHANGE within one playback already zeros it, `commit_subtitle_selection`'s own doc). Either way
 /// the landing re-clamps it once the subtitle is re-selected (`player::reclamp_subtitle_offset`),
 /// since the reset has just deselected the sidecar whose range allows an advance.
@@ -6699,7 +6699,44 @@ fn remembered_subtitle_offset(sid: ServerId, rk: &str) -> Option<i64> {
     if machine_id.is_empty() {
         return None;
     }
-    crate::catalog::session::peek().subtitle_offset_for(&crate::catalog::session::current_profile_key(), machine_id, rk)
+    let user = crate::catalog::session::current_profile_key();
+    remembered_offset_in(&crate::catalog::session::peek(), &user, machine_id, &subtitle_offset_key(rk), rk)
+}
+
+/// **The key an item's subtitle offset is filed under: the item's own GUID, not its ratingKey.**
+/// A Jellyfin ratingKey is minted per process (`jf::ids::intern`), and for STRUCTURED ids
+/// (AIOStreams) the key a GUID gets depends on which of its prefix siblings this process saw
+/// first, so a ratingKey written to disk can name a different item after a restart. The GUID
+/// cannot. A key `jf::ids` never minted (a server without Jellyfin ids) is its own stable key.
+pub(super) fn subtitle_offset_key(rk: &str) -> String {
+    crate::jf::ids::guid_of_key(rk).unwrap_or_else(|| rk.to_owned())
+}
+
+/// PURE: the read half over one session value. An entry filed by an earlier build under the
+/// ratingKey itself is still honoured until the next edit refiles it ([`refile_offset`]).
+pub(super) fn remembered_offset_in(
+    session: &crate::catalog::session::Session, user: &str, machine_id: &str, key: &str, rk: &str,
+) -> Option<i64> {
+    session.subtitle_offset_for(user, machine_id, key)
+        .or_else(|| if key == rk { None } else { session.subtitle_offset_for(user, machine_id, rk) })
+}
+
+/// PURE: the session after filing `wanted` under `key`, dropping any entry an earlier build filed
+/// under the ratingKey; `None` when nothing would change.
+pub(super) fn refile_offset(
+    current: &crate::catalog::session::Session, user: &str, machine_id: &str, key: &str, rk: &str,
+    wanted: Option<i64>,
+) -> Option<crate::catalog::session::Session> {
+    let legacy = key != rk && current.subtitle_offset_for(user, machine_id, rk).is_some();
+    if !legacy && current.subtitle_offset_for(user, machine_id, key) == wanted {
+        return None;
+    }
+    let mut next = current.clone();
+    next.set_subtitle_offset_for(user, machine_id, key, wanted);
+    if legacy {
+        next.set_subtitle_offset_for(user, machine_id, rk, None);
+    }
+    Some(next)
 }
 
 /// Persist the viewer's subtitle sync-timing correction for the CURRENTLY PLAYING item, so the
@@ -6716,16 +6753,10 @@ pub(crate) fn persist_subtitle_offset(ps: &PlaybackSession, offset_ms: i64) {
         return;
     }
     let rk = cur_rk(ps);
+    let key = subtitle_offset_key(&rk);
     let user = crate::catalog::session::current_profile_key();
     let wanted = (offset_ms != 0).then_some(offset_ms);
-    crate::catalog::session::queue_update(move |current| {
-        if current.subtitle_offset_for(&user, &machine_id, &rk) == wanted {
-            return None;
-        }
-        let mut next = current.clone();
-        next.set_subtitle_offset_for(&user, &machine_id, &rk, wanted);
-        Some(next)
-    });
+    crate::catalog::session::queue_update(move |current| refile_offset(current, &user, &machine_id, &key, &rk, wanted));
 }
 
 /// Start a fresh resolve for the item whose terminal error is still on screen.

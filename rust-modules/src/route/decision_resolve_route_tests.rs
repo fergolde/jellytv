@@ -1351,6 +1351,42 @@ fn the_visible_switch_stamp_is_the_frame_tick_and_a_landing_cannot_rewind_it() {
     install_active_encoder("");
 }
 
+/// A subtitle offset is filed under the item's GUID, so it names the same item whatever order a
+/// later process mints ratingKeys in. AIOStreams' structured ids share their 13-digit prefix, and
+/// whichever sibling a process sees first takes the prefix key (`jf::ids::intern`) — so a
+/// ratingKey on disk could name a different episode after a restart.
+#[test]
+fn a_subtitle_offset_is_filed_under_the_items_guid_not_its_ratingkey() {
+    // Two episodes of one show that share their prefix (S07E01 / S07E02 of an id no other test uses).
+    let first = "a14102".to_owned() + "00000071b2c9" + "00070001" + "000000";
+    let second = "a14102".to_owned() + "00000071b2c9" + "00070002" + "000000";
+    let rk_first = crate::jf::ids::rating_key(&first);
+    let rk_second = crate::jf::ids::rating_key(&second);
+    assert_ne!(rk_first, rk_second);
+    assert_eq!(subtitle_offset_key(&rk_first), first, "the key is the GUID itself");
+    assert_eq!(subtitle_offset_key(&rk_second), second);
+    assert_eq!(subtitle_offset_key("rk-plex-7"), "rk-plex-7", "a key jf never minted is its own");
+
+    let empty = crate::catalog::session::Session::default();
+    let filed = refile_offset(&empty, "u", "m", &second, &rk_second, Some(1_500)).expect("a new record");
+    assert_eq!(filed.subtitle_offset_for("u", "m", &second), Some(1_500));
+    assert!(filed.subtitle_offset_for("u", "m", &rk_second).is_none(), "nothing is filed under the ratingKey");
+    assert_eq!(remembered_offset_in(&filed, "u", "m", &second, &rk_second), Some(1_500));
+    // After a restart the SAME ratingKey can belong to the sibling; its GUID finds nothing.
+    assert!(remembered_offset_in(&filed, "u", "m", &first, &rk_second).is_none());
+    assert!(refile_offset(&filed, "u", "m", &second, &rk_second, Some(1_500)).is_none(), "no change, no write");
+
+    // A record an earlier build filed under the ratingKey is honoured, and the next edit moves it.
+    let mut legacy = crate::catalog::session::Session::default();
+    legacy.set_subtitle_offset_for("u", "m", &rk_second, Some(900));
+    assert_eq!(remembered_offset_in(&legacy, "u", "m", &second, &rk_second), Some(900));
+    let moved = refile_offset(&legacy, "u", "m", &second, &rk_second, Some(900)).expect("the legacy entry is refiled");
+    assert_eq!(moved.subtitle_offset_for("u", "m", &second), Some(900));
+    assert!(moved.subtitle_offset_for("u", "m", &rk_second).is_none());
+    let cleared = refile_offset(&legacy, "u", "m", &second, &rk_second, None).expect("Original forgets both");
+    assert!(remembered_offset_in(&cleared, "u", "m", &second, &rk_second).is_none());
+}
+
 /// Retry, and a quality picked after a failure, resolve the SAME item with the subtitle the viewer
 /// had (`RetryContext::sub_sid`), so the timing offset tuned against that subtitle rides along. A
 /// genuinely new request (no retry) still starts at 0.
