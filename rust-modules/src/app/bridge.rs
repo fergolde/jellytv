@@ -305,8 +305,10 @@ pub(crate) struct Bridge {
     session_ready: Option<(u64, crate::auth::owner::ProfileScope, crate::catalog::session::ServerRef, String, crate::auth::owner::ReadyInstall)>,
     /// A Jellyfin sign-in the login screen just adopted (`app::jf_login::adopt`), waiting for the
     /// same landing a Session handoff takes. It never passes through the Session owner, which
-    /// speaks plex.tv only.
-    jf_ready: Option<crate::auth::ReadyCreds>,
+    /// speaks plex.tv only. The `String` beside it is the identity that sign-in learned from the
+    /// SERVER itself (`machineIdentifier`/`ServerId`), which the install registers the primary
+    /// under: every per-library answer is keyed on it (`catalog::pins`).
+    jf_ready: Option<(crate::auth::ReadyCreds, String)>,
     consent_adapter: super::adapters::consent::ConsentAdapter,
     stores: crate::stores::Stores,
     mounter: AppMounter,
@@ -605,8 +607,8 @@ impl Bridge {
             token, install, tier: server.tier, pin: server.resolve_pin() })
     }
 
-    pub(crate) fn hand_off_jf(&mut self, creds: crate::auth::ReadyCreds) {
-        self.jf_ready = Some(creds);
+    pub(crate) fn hand_off_jf(&mut self, creds: crate::auth::ReadyCreds, machine_id: String) {
+        self.jf_ready = Some((creds, machine_id));
     }
 
     pub(crate) fn take_content_reqs(&mut self) -> Vec<(MachineId, ContentReq, ReturnState<u32, PageMemory>)> {
@@ -2534,7 +2536,12 @@ pub(crate) fn nav_root_if_unsettled(d: &mut Dispatcher<AppHost>, arg: AppArg) {
 /// below read `d.top_arg()` themselves before deciding whether to call this at all — asserting
 /// "outside the phase this asks nothing" needs no help from the function it is testing.
 pub(crate) fn follow_auth_landing(pages: &mut Dispatcher<AppHost>, bridge: &mut Bridge) {
-    if let Some(c) = bridge.take_session_ready().or_else(|| bridge.jf_ready.take()) {
+    // A Session handoff has no primary identity to give (plex.tv answers its machine later); a
+    // Jellyfin one carries the id its server stated, and that is what the install registers the
+    // primary under so the pins record can name its libraries.
+    let handoff = bridge.take_session_ready().map(|c| (c, String::new()))
+        .or_else(|| bridge.jf_ready.take());
+    if let Some((c, machine_id)) = handoff {
         // A sign-out followed by a fresh sign-in can replace the session without restarting the
         // process. Re-read only at this one credentials handoff so the old account's in-memory
         // preference cannot leak into the new session.
@@ -2555,7 +2562,7 @@ pub(crate) fn follow_auth_landing(pages: &mut Dispatcher<AppHost>, bridge: &mut 
         crate::player::restore_subtitle_tone(saved.subtitle_tone());
         crate::player::restore_audio_enhancements(saved.audio_enhancements());
         let endpoints = super::boot::install_pms_owned(bridge, &c.origin,
-            &c.address, &c.token, c.tier, c.pin.as_ref(), &c.install);
+            &c.address, &c.token, c.tier, c.pin.as_ref(), &c.install, &machine_id);
         execute_endpoint_outcomes(pages, endpoints);
         // **A new user must never be able to walk BACK into the previous one's pages**, which is
         // the fourth store an identity change must not survive beside the `browse`/`pms`/`person`

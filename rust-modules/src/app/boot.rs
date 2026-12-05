@@ -439,6 +439,99 @@ pub(crate) fn direct_trigger_server() -> Result<crate::catalog::ServerId, String
     )
 }
 
+/// **A Jellyfin primary registers under the id its own server stated.** This is `boot`'s half of
+/// the identity fix: `jf_login` learns the value from the sign-in, and the registry keys every
+/// per-library answer on it.
+///
+/// The regression these grade is the Favorite libraries switch, whose whole mechanism is that id:
+/// `catalog::pins::record` writes NO row whose library has an empty `machine_id`. With the primary
+/// registered nameless, the record came back empty, `browse::reconcile_pins` re-derived every
+/// default from it, and an Off the person had just set read On again the next time they entered —
+/// the symptom reported from the television.
+#[cfg(test)]
+mod jf_primary_identity_tests {
+    use crate::catalog::session::TempSession;
+    use crate::catalog::{Origin, ServerId};
+
+    /// The server id a Jellyfin install states for itself (`machineIdentifier`/`ServerId`), and the
+    /// one every assertion below names.
+    const SERVER: &str = "a1b2c3d4e5f6";
+
+    /// The primary an installing handoff registers, exactly as the app registers it — including a
+    /// device id a test can name (`None` reads the cached session, which is what production does).
+    fn install(machine_id: &str) -> ServerId {
+        super::install_session_captured(
+            &Origin::http("10.0.0.9", 8096), "10.0.0.9", "token", None, None, &[], machine_id,
+            Some("cid-jf"),
+        );
+        crate::catalog::current_server()
+    }
+
+    #[test]
+    fn a_jellyfin_primary_carries_the_identity_its_server_stated() {
+        let _serial = nj_base::testlock::serial();
+        crate::catalog::reset_servers_for_test();
+        let sid = install(SERVER);
+        let client = crate::catalog::client_for(sid).expect("the primary is installed");
+        assert_eq!(
+            client.machine_id(), SERVER,
+            "the primary slot names the server, which is the key its libraries are recorded under"
+        );
+    }
+
+    /// …and an Off the person answered about is written down and survives a reconcile. The
+    /// reported symptom end to end: switch a library Off, leave the screen, come back.
+    #[test]
+    fn an_off_toggle_on_a_jellyfin_primary_persists_across_a_reconcile() {
+        let _serial = nj_base::testlock::serial();
+        let session = TempSession::new("jf-primary-pins");
+        session.watching("u-jf");
+        crate::catalog::reset_servers_for_test();
+        install(SERVER);
+
+        // The table a roster sync fills after the install — no hand-written machine ids, because
+        // the registry's `Client` is where `browse` reads them from.
+        let mut state = crate::browse::BrowseState::default();
+        state.sync_roster_owned();
+        crate::browse::append_section_for_owner_test(&mut state, 0, 1, "Movies", crate::browse::SecKind::Movie);
+        crate::browse::append_section_for_owner_test(&mut state, 0, 2, "TV Shows", crate::browse::SecKind::Show);
+        assert!(
+            state.pinned_for_test(0) && state.pinned_for_test(1),
+            "the household's own libraries start On"
+        );
+
+        crate::browse::apply_pins_for_owner_test(&mut state, &[(0, false)]);
+        nj_base::storage_worker::drain_for_test();
+
+        let user = crate::catalog::session::current_profile_key();
+        assert_eq!(
+            crate::catalog::session::peek().pins_for(&user)
+                .and_then(|pins| pins.answer(SERVER, 1)),
+            Some(false),
+            "the Off is recorded against the server's own identity rather than dropped"
+        );
+        crate::browse::resolve_pins_for_owner_test(&mut state);
+        assert!(
+            !state.pinned_for_test(0),
+            "…and re-entering (a fresh resolve) does not bring it back"
+        );
+        assert!(state.pinned_for_test(1), "the library nobody answered about is untouched");
+    }
+
+    /// **PRESERVE: a Session (Plex) handoff is registered exactly as it always was.** It passes no
+    /// identity — plex.tv answers the primary's machine later — so the slot is registered, made
+    /// current, and left nameless, which is the state every Plex install boots and logs in with.
+    #[test]
+    fn a_plex_handoff_still_registers_a_nameless_primary() {
+        let _serial = nj_base::testlock::serial();
+        crate::catalog::reset_servers_for_test();
+        let sid = install("");
+        let client = crate::catalog::client_for(sid).expect("the primary is installed");
+        assert_eq!(client.machine_id(), "", "no identity is invented for a Plex primary");
+        assert_eq!(crate::catalog::current_server(), sid, "…and it is the current server");
+    }
+}
+
 // ---- boot, and the loop's own between-frame state ---------------------------------------------
 /// Which screen the boot gate landed on — see the gate itself in `nj_run`, which is where the
 /// order of its four cases is argued.
@@ -493,6 +586,11 @@ pub(super) fn activate_server_owned(
     // a certificate is issued for is the `plex.direct` NAME rather than the address behind it
     // (`plex::origin`). Discovery and persisted sessions may supply either scheme; the client
     // routes control and media requests through the matching transport.
+    //
+    // `machine_id` is the identity the SERVER ITSELF stated for the primary, when the caller has
+    // one: a Jellyfin sign-in reads `machineIdentifier`/`ServerId` while it signs in, and the kept
+    // sign-in carries it in its seat. `""` — every Plex session, whose primary machine arrives
+    // later from plex.tv — keeps the registration exactly what it always was.
 pub(super) fn install_pms_owned(
     bridge: &mut super::bridge::Bridge,
     origin: &crate::catalog::Origin,
@@ -501,11 +599,52 @@ pub(super) fn install_pms_owned(
     tier: Option<crate::catalog::probe::Location>,
     pin: Option<&crate::catalog::ResolvePin>,
     install: &crate::auth::owner::ReadyInstall,
+    machine_id: &str,
 ) -> crate::stores::EndpointRefreshSet {
     if let crate::auth::owner::ReadyInstall::PrimaryAndExtras(extras) = install {
-        crate::auth::install_captured_registry(origin, address, token, tier, pin, extras, None);
+        install_session_captured(origin, address, token, tier, pin, extras, machine_id, None);
     }
     activate_server_owned(bridge)
+}
+
+/// Register a session handoff's primary (and any extras) as the CURRENT server, and give the
+/// primary the identity its own server reported when the caller knows one.
+///
+/// **Why the primary is registered twice when `machine_id` is known.**
+/// [`crate::auth::install_captured_registry`] is the one shared installer and it registers the
+/// primary nameless by contract (a Plex primary has no machine until plex.tv answers), and it is
+/// not this layer's to change. The second registration is the registry's documented re-point
+/// (`servers::register_lazy`): the same origin finds the same slot, which keeps its id, and the
+/// fresh `Client` published over it carries the machine. That value is load-bearing rather than
+/// cosmetic — `catalog::pins::record` writes NO row for a library whose `machine_id` is empty — so
+/// a Jellyfin primary held `""`, its pin record came back empty, and `browse::reconcile_pins`
+/// re-derived every default over it: the Favorite libraries switch forgot each Off as it was made.
+///
+/// `client_id` is the device id to register under; `None` reads the cached session identity, which
+/// is what every production caller wants.
+pub(super) fn install_session_captured(
+    origin: &crate::catalog::Origin,
+    address: &str,
+    token: &str,
+    tier: Option<crate::catalog::probe::Location>,
+    pin: Option<&crate::catalog::ResolvePin>,
+    extras: &[crate::catalog::session::SourceRef],
+    machine_id: &str,
+    client_id: Option<&str>,
+) {
+    crate::auth::install_captured_registry(origin, address, token, tier, pin, extras, client_id);
+    if machine_id.is_empty() {
+        return;
+    }
+    let client_id = match client_id {
+        Some(id) => id.to_owned(),
+        None => crate::catalog::session::peek().client_id.clone(),
+    };
+    let connection = crate::catalog::ConnectionFacts::new(
+        tier, crate::catalog::IpVersion::of_host(address));
+    let id = crate::catalog::register_captured_origin_with_connection(
+        machine_id, origin, token, pin, &client_id, connection);
+    crate::catalog::set_current(id);
 }
 /// Everything before the loop: SDL and the window, GL, text, the poster workers, the boot gate
 /// (login / token / session / picker), every dev trigger read once, and the `App` literal —
@@ -871,6 +1010,13 @@ pub(crate) unsafe fn construct(
     let jf_stored = (!controlled && !forced_login && dev_token.is_empty())
         .then(|| crate::jf::store::load(&session)).flatten()
         .and_then(|s| s.origin().map(|origin| (origin, s)));
+    // The identity the kept Jellyfin sign-in registers its primary under: the server's own
+    // `machineIdentifier`, normalized exactly as the seat normalized it (a live sign-in hands the
+    // same value over through `jf_login`). `""` for every other boot — a Plex primary learns its
+    // machine from plex.tv later, and the injected dev token never had one to learn.
+    let jf_machine = jf_stored.as_ref()
+        .map(|(_, stored)| crate::jf::ids::normalize(&stored.server_id))
+        .unwrap_or_default();
     if let Some((origin, stored)) = &jf_stored {
         crate::jf::seat::register_with(origin, stored.seat());
         log(&format!("boot: stored Jellyfin sign-in at {}", origin.log_form()));
@@ -997,7 +1143,7 @@ pub(crate) unsafe fn construct(
                 pages.frame_with(bridge, nj_machine::machine::Tick::default(), Vec::new(), Vec::new(), rec, false);
             } else {
                 let endpoints = install_pms_owned(bridge, &ready.origin, &ready.address,
-                    &ready.token, ready.tier, ready.pin.as_ref(), &ready.install);
+                    &ready.token, ready.tier, ready.pin.as_ref(), &ready.install, &jf_machine);
                 super::bridge::execute_endpoint_outcomes(pages, endpoints);
             }
             BootTo::Home

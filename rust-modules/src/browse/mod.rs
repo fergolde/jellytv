@@ -3319,6 +3319,22 @@ pub(crate) fn land_pin_for_owner_test(state: &mut BrowseState, pinned: bool) {
     state.bump_sections_gen();
 }
 
+/// The Home editor's commit, through the production path ([`BrowseState::apply_pins`]) — for a
+/// caller outside this module grading what a Jellyfin primary's libraries record.
+#[cfg(test)]
+pub(crate) fn apply_pins_for_owner_test(state: &mut BrowseState, answers: &[(usize, bool)]) {
+    nj_base::testlock::assert_held("an owned browse section table (apply_pins_for_test)");
+    state.apply_pins(answers);
+}
+
+/// Re-derive every row from the record the profile holds — the reconcile a later landing, a
+/// reclassification or a boot performs ([`BrowseState::resolve_pins`]).
+#[cfg(test)]
+pub(crate) fn resolve_pins_for_owner_test(state: &mut BrowseState) {
+    nj_base::testlock::assert_held("an owned browse section table (resolve_pins_for_test)");
+    state.resolve_pins();
+}
+
 #[cfg(test)]
 pub(crate) fn seed_two_source_table_for_owner_test(state: &mut BrowseState) {
     nj_base::testlock::assert_held("an owned browse section table (seed_two_source_table_for_test)");

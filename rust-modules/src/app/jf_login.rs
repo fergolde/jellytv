@@ -93,7 +93,18 @@ fn adopt(bridge: &mut super::bridge::Bridge, origin: crate::catalog::Origin, sig
     let roster = crate::jf::store::roster();
     let _ = nj_base::storage_worker::submit_retained(move || crate::jf::store::persist(&roster));
     log(&format!("jf: signed in at {} — installing the server", origin.log_form()));
-    bridge.hand_off_jf(ready_creds(&origin, signed_in.token));
+    let server = server_identity(&signed_in);
+    bridge.hand_off_jf(ready_creds(&origin, signed_in.token), server);
+}
+
+/// The machine identity this sign-in learned from the server, in the form the registry and the
+/// pins record key on ([`crate::jf::ids::normalize`], the same form [`crate::jf::seat::Seat`] and
+/// the unencrypted-connection grant use). Registering the primary under it is what makes its
+/// libraries addressable across a restart: a library whose machine is empty is one
+/// [`crate::catalog::pins::record`] refuses to write, which is how the Favorite libraries switch
+/// came to forget every Off on a Jellyfin install.
+fn server_identity(signed_in: &crate::jf::auth::SignedIn) -> String {
+    crate::jf::ids::normalize(&signed_in.server_id)
 }
 
 /// The install a Jellyfin server takes: itself as the primary, no extras, its tier read off the
@@ -137,7 +148,8 @@ pub(super) fn pick_user(pages: &mut crate::ui::dispatch::Dispatcher<super::bridg
     crate::jf::plaintext::remint();
     crate::jf::seat::register_with(&origin, user.seat());
     log(&format!("jf: switching user at {} — installing the server", origin.log_form()));
-    bridge.hand_off_jf(ready_creds(&origin, user.token));
+    let server = crate::jf::ids::normalize(&user.server_id);
+    bridge.hand_off_jf(ready_creds(&origin, user.token), server);
 }
 
 /// **The kept user at `index` was refused by the server** (their token was revoked, or expired):
@@ -286,4 +298,28 @@ pub(super) fn step_plaintext(now: u32) {
         drop(r);
         nj_machine::idle::invalidate();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::server_identity;
+
+    /// **A server states its id the way it likes; the app keys on one spelling of it.**
+    /// `GET /System/Info/Public` answers `36EDF815-07B5-…` on some servers and the bare
+    /// lower-case form on others, and [`crate::jf::ids::normalize`] is what
+    /// [`crate::jf::seat::Seat`], the unencrypted-connection grant and
+    /// [`crate::jf::api::Jf::machine_identity`] all agree on. The primary is registered under the
+    /// same value, so the pin record written on one boot still names the same machine on the next.
+    #[test]
+    fn the_sign_in_hands_over_the_servers_id_in_its_normalized_form() {
+        let signed_in = crate::jf::auth::SignedIn { server_id: "36EDF815-07B5-4C2A".into(), ..Default::default() };
+        assert_eq!(server_identity(&signed_in), "36edf81507b54c2a");
+    }
+
+    /// A sign-in that stated no id at all changes nothing: the primary is registered nameless,
+    /// exactly as it was before this handover carried an identity.
+    #[test]
+    fn a_sign_in_that_stated_no_id_hands_over_nothing() {
+        assert_eq!(server_identity(&crate::jf::auth::SignedIn::default()), "");
+    }
 }
