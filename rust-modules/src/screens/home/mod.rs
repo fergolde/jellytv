@@ -71,11 +71,12 @@ const PLAINTEXT_CANCEL_ELEM: u32 = 0x0F00;
 const PLAINTEXT_CONNECT_ELEM: u32 = 0x0F01;
 
 /// Parent/container semantic strip keys. Positions are deliberately not encoded here.
+///
+/// **`Home` is the only fixed one** (spec `bibliotecas-carpetas-pills`, S1/S5): the bar is
+/// `Home=+0`, then `library i=+1+i` in favourite order, then `Search=+N+1` and the chip at `+N+2`,
+/// all of which depend on how many libraries the switch left on. The offsets live in
+/// `stores::browse::StripDoors`; nothing here may hardcode the rest.
 pub(crate) const STRIP_HOME_ELEM: u32 = crate::ui::dispatch::STRIP_BASE;
-pub(crate) const STRIP_MOVIES_ELEM: u32 = crate::ui::dispatch::STRIP_BASE + 1;
-pub(crate) const STRIP_SHOWS_ELEM: u32 = crate::ui::dispatch::STRIP_BASE + 2;
-pub(crate) const STRIP_SEARCH_ELEM: u32 = crate::ui::dispatch::STRIP_BASE + 3;
-pub(crate) const STRIP_ACCOUNT_ELEM: u32 = crate::ui::dispatch::STRIP_BASE + 4;
 
 const MAX_ITEMS: usize = crate::catalog_fetch::MAX_SHELF_ITEMS;
 const HERO_FLIP_CD: f32 = 0.35;
@@ -1221,15 +1222,37 @@ impl HomeScreen {
         }
     }
 
-    fn request_for_strip(elem: u32) -> Option<HomeReq> {
-        Some(match elem {
-            STRIP_HOME_ELEM => HomeReq::Tab(HomeTab::Home),
-            STRIP_MOVIES_ELEM => HomeReq::Tab(HomeTab::Movies),
-            STRIP_SHOWS_ELEM => HomeReq::Tab(HomeTab::Shows),
-            STRIP_SEARCH_ELEM => HomeReq::Tab(HomeTab::Search),
-            STRIP_ACCOUNT_ELEM => HomeReq::Account,
-            _ => return None,
+    /// **Decode a strip press through the bar's own projection** (spec `bibliotecas-carpetas-pills`,
+    /// S1/S5) — `[Home, library…, Search]` plus the chip, never arithmetic on a constant. Home is
+    /// the page the owner reads the bar on, so a library pill reached from here must enter THAT
+    /// library: two movie-shaped libraries (Documentaries, Home Videos, a mixed view) both fold
+    /// into `SecKind::Movie` off the wire, which is why a press cannot name a type any more.
+    fn request_for_strip<H: HomeLike>(elem: u32, cx: &Cx<'_, H>) -> Option<HomeReq> {
+        let offset = elem.checked_sub(crate::ui::dispatch::STRIP_BASE)?;
+        Some(match H::strip(cx).at(offset as usize)? {
+            crate::stores::browse::StripTab::Home => HomeReq::Tab(HomeTab::Home),
+            crate::stores::browse::StripTab::Search => HomeReq::Tab(HomeTab::Search),
+            crate::stores::browse::StripTab::Account => HomeReq::Account,
+            crate::stores::browse::StripTab::Library((sid, key)) =>
+                HomeReq::Library { sid, key },
         })
+    }
+
+    /// **The strip offset a [`HomeTab`] seats.** `Home` and `Search` are fixed doors; `Movies` and
+    /// `Shows` are the dev harness's type doors and resolve to the pill of the library that type
+    /// opens, which is what `HomeCmd::FocusStrip`'s recorded command JSON still names.
+    fn strip_seat<H: HomeLike>(tab: HomeTab, cx: &Cx<'_, H>) -> Option<u32> {
+        use crate::stores::browse::StripTab;
+        let strip = H::strip(cx);
+        let door = match tab {
+            HomeTab::Home => StripTab::Home,
+            HomeTab::Search => StripTab::Search,
+            HomeTab::Movies => return strip.of_kind(crate::browse::SecKind::Movie)
+                .map(|offset| crate::ui::dispatch::STRIP_BASE + offset as u32),
+            HomeTab::Shows => return strip.of_kind(crate::browse::SecKind::Show)
+                .map(|offset| crate::ui::dispatch::STRIP_BASE + offset as u32),
+        };
+        strip.of(door).map(|offset| crate::ui::dispatch::STRIP_BASE + offset as u32)
     }
 
     fn reseat<H: HomeLike>(&mut self, focus: FocusTarget<u32>, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
@@ -1282,12 +1305,10 @@ impl HomeScreen {
                 self.reseat(FocusTarget::ContainerGroup(HERO_GROUP), cx, fx);
             }
             HomeCmd::FocusStrip(tab) => {
-                let elem = match tab {
-                    HomeTab::Home => STRIP_HOME_ELEM,
-                    HomeTab::Movies => STRIP_MOVIES_ELEM,
-                    HomeTab::Shows => STRIP_SHOWS_ELEM,
-                    HomeTab::Search => STRIP_SEARCH_ELEM,
-                };
+                // A door the current strip does not publish is not a seat — the engine keeps the
+                // page's own focus rather than guessing at another pill (`HomeTab::Movies` folds
+                // the whole type, and a type can have no favourite library left).
+                let Some(elem) = Self::strip_seat(tab, cx) else { return Handled::No };
                 self.strip_chosen = true;
                 self.reseat(
                     FocusTarget::Elem(FocusKey {
@@ -1331,7 +1352,7 @@ impl HomeScreen {
     }
 
     fn activate<H: HomeLike>(&mut self, elem: u32, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
-        if let Some(req) = Self::request_for_strip(elem) {
+        if let Some(req) = Self::request_for_strip(elem, cx) {
             fx.push(Fx::App(AppFx::Home(req)));
             return;
         }

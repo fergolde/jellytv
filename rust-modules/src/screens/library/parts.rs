@@ -46,6 +46,41 @@ pub(super) fn grid_label(item: &crate::catalog_fetch::PmsMovie) -> card_row::Til
     card_row::poster_label(&tile_facts::of(item))
 }
 
+/// **A cell with no artwork wears its NAME, unfocused** — the owner's "para ver el titulo me tengo
+/// que poner encima". The card composite leaves a thumb-less poster as a loading skeleton, which
+/// in this grid is permanently misleading: a `thumb` is a fact the SERVER sent, not a resolution
+/// still in flight, so a cell without one is a grey rectangle that says nothing at all until it
+/// takes focus.
+///
+/// Two decisions are made here rather than in `ui::widgets::card`:
+///
+/// * it is the GRID's rule, because the grid is the one surface that lists whole libraries —
+///   including folders and mixed shelves where a poster-less row is ordinary rather than broken.
+///   A shelf's rows already require a thumb to reach it at all;
+/// * the name is set ON the tile (the neutral named tile `ui::collection_tile` already draws for a
+///   thumb-less collection), not in a label block under it. An unfocused grid row reserves only
+///   `LABEL_BAND_COLLAPSED + UNDER_LABEL_AIR` (40px) below the card — the band the FOCUSED row
+///   opens up for its two-rung block — so an under-card title would be cut in half by the next
+///   row's poster.
+///
+/// The state marks ride along as they do on an illustrated poster: the resume BAR is the caller's
+/// (drawn after this, exactly as `card_row::draw_tile` does), and the amber watched disc is drawn
+/// here because the neutral tile has no room for it. Returns whether it drew anything, so the
+/// caller falls through to the ordinary card for every cell that HAS art.
+pub(super) fn draw_without_art(p: crate::ui::Painter, item: &crate::catalog_fetch::PmsMovie,
+    rect: Rect, scale: f32, style: &card_row::RowStyle) -> bool
+{
+    if !item.thumb.is_empty() || !item.still.is_empty() { return false; }
+    let rad = style.tile_radius(rect, scale);
+    // `rest` is the UNSCALED rect, `rect` the one to draw at — `collection_tile` fits the name
+    // from the resting width so a focus pop moves the block instead of re-wrapping it.
+    crate::ui::collection_tile::draw(p, rect.scaled(1.0 / scale), rect, rad, &item.title);
+    if item.watched && item.resume_frac().is_none() {
+        crate::ui::widgets::watched_mark(p, rect, rad);
+    }
+    true
+}
+
 #[derive(Default)]
 struct GridIndexes {
     elems: HashMap<u32, ElemPositions>,
@@ -647,6 +682,12 @@ impl<H: LibraryLike> Part<H> for GridPart {
                 continue;
             }
             let resume = if item.kind == 3 { None } else { item.resume_frac() };
+            if draw_without_art(p, item, rect, scale, &style) {
+                if let Some(frac) = resume {
+                    card_row::resume_bar(p, rect, frac, style.tile_radius(rect, scale));
+                }
+                continue;
+            }
             card_row::draw_tile(p, grid_art(item), rect, scale, &style, resume);
             if item.kind == 3 {
                 crate::ui::widgets::still_overlay(p, &tile_facts::of(item), rect, style.tile_radius(rect, scale), false, f.measure);

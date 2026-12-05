@@ -503,6 +503,16 @@ struct SecState {
     sort_desc: bool,
     unwatched: bool,
     genre: Option<Arc<GenreEntry>>,
+    /// **The folder chain the listing is inside** — spec `bibliotecas-carpetas-pills` S2/S4: a
+    /// library that holds more than one kind of leaf lists its DIRECTORY (`jf::api`'s
+    /// `lists_as_directory`), and a `Folder` row opens the folder it names. `[]` is the library's
+    /// own level; each entry is the `ratingKey` of a row that was opened, which
+    /// [`query_filters`](Self::query_filters) sends as `parentId` and `jf::api::listing_parent`
+    /// resolves back to the server's GUID.
+    ///
+    /// A path rather than a single parent because BACK has to know which level is one above, and a
+    /// `ratingKey` rather than the GUID because the GUI never sees one.
+    folder: Arc<Vec<String>>,
     // menus (kept across re-queries)
     sorts: Arc<Vec<SortEntry>>,
     genres: Arc<Vec<GenreEntry>>,
@@ -530,10 +540,15 @@ struct SecState {
 }
 
 /// The filters a set of letter counts was asked under.
+///
+/// `parent` is what makes a folder's counts its own: the rail's letters are OFFSETS into the
+/// listing that produced them, so a folder's counts must never be read as the library's (or as
+/// another folder's). `None` is the library's own level.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct LettersKey {
     unwatched: bool,
     genre: Option<String>,
+    parent: Option<String>,
 }
 
 /// A section's items, CHUNKED BY PAGE (restructure phase 4, the O(result) rule of spec §5.2 —
@@ -654,6 +669,7 @@ impl Default for SecState {
             sort_desc: false,
             unwatched: false,
             genre: None,
+            folder: Arc::default(),
             sorts: Arc::default(),
             genres: Arc::default(),
             genres_done: false,
@@ -684,10 +700,17 @@ impl SecState {
 
     /// The filters as applied now: a type the filters do not apply to lists unfiltered.
     fn letters_key(&self) -> LettersKey {
+        if let Some(parent) = self.folder.last() {
+            return LettersKey { parent: Some(parent.clone()), ..LettersKey::default() };
+        }
         if !self.library_type.filters() {
             return LettersKey::default();
         }
-        LettersKey { unwatched: self.unwatched, genre: self.genre.as_ref().map(|g| g.id.clone()) }
+        LettersKey {
+            unwatched: self.unwatched,
+            genre: self.genre.as_ref().map(|g| g.id.clone()),
+            parent: None,
+        }
     }
 
     /// The letters, only while they describe the listing on screen.
@@ -696,6 +719,15 @@ impl SecState {
     }
 
     fn query_filters(&self, section_kind: SecKind) -> Vec<(String, String)> {
+        // **Inside a folder the listing is that folder's DIRECTORY, and nothing else.** A `type=`
+        // would exclude the `Folder` rows themselves — which is exactly how a library came to be
+        // dumped flat — and the Unwatched switch and the genre name an article of one metadata
+        // type, while a folder's children include folders. Both therefore stand aside while a
+        // folder is open, and both are KEPT for the level they belong to: the rule
+        // [`LibraryType::filters`] already sets for collections.
+        if let Some(parent) = self.folder.last() {
+            return vec![("parentId".into(), parent.clone())];
+        }
         let mut filters = Vec::new();
         if let Some(kind) = self.library_type.plex_type(section_kind) {
             filters.push(("type".into(), kind.to_string()));
@@ -1070,10 +1102,38 @@ impl BrowseState {
         let Some(state) = self.states.get_mut(current) else {
             return false;
         };
-        if state.unwatched == on {
+        let in_folder = !state.folder.is_empty();
+        if in_folder {
+            state.folder = Arc::default();
+        }
+        let changed = state.unwatched != on;
+        state.unwatched = on;
+        if !changed && !in_folder {
             return true;
         }
-        state.unwatched = on;
+        self.requery();
+        true
+    }
+    /// **Open or leave a folder** — spec `bibliotecas-carpetas-pills` S2/S4. `path` is the chain
+    /// from the library's own level down (`[]` for that level).
+    ///
+    /// It is a QUERY and not a section ([`crate::stores::browse::QueryEdit::Folder`]): the table
+    /// entry, its pins and the section's cursor memory are untouched, so a drill-in is the same
+    /// fade a Unwatched toggle goes through and BACK needs only the path it just left. The letter
+    /// counts are dropped because they counted another listing's offsets — [`LettersKey`] carries
+    /// the parent, so the rail offers nothing until this level's own counts land. A path that did
+    /// not move is not a new query, exactly as an unchanged Unwatched switch is not.
+    fn set_folder(&mut self, path: Vec<String>) -> bool {
+        let current = self.cur();
+        let Some(state) = self.states.get_mut(current) else {
+            return false;
+        };
+        if *state.folder == path {
+            return true;
+        }
+        state.folder = Arc::new(path);
+        state.letters = Arc::default();
+        state.letters_done = false;
         self.requery();
         true
     }
@@ -1083,10 +1143,16 @@ impl BrowseState {
             return false;
         }
         let Some(state) = self.states.get_mut(current) else { return false };
-        if state.library_type == library_type {
+        if state.library_type == library_type && state.folder.is_empty() {
             return true;
         }
         state.library_type = library_type;
+        // **The heading row names the LIBRARY's own listing.** A metadata type is that flat
+        // listing (`LibraryType::plex_type`), which a folder does not hold — see
+        // [`SecState::query_filters`] — so choosing one leaves the folder the reader was in
+        // instead of changing a control that cannot act where they are. The same rule closes the
+        // folder for the Unwatched switch and the genre.
+        state.folder = Arc::default();
         // Menus and letter counts describe a metadata type. Never reuse the show's menus
         // or offsets for episodes, and never send a sort key the new type hasn't advertised.
         state.sorts = Arc::default();
@@ -1108,6 +1174,8 @@ impl BrowseState {
         state.genre = index
             .and_then(|i| state.genres.get(i).cloned())
             .map(Arc::new);
+        // A genre names one metadata type's articles: see [`Self::set_library_type`].
+        state.folder = Arc::default();
         self.requery();
     }
     fn set_genre_by_id(&mut self, id: Option<&str>) -> bool {
@@ -1421,6 +1489,7 @@ impl BrowseState {
                     Some(QueryEdit::Unwatched(on)) => self.set_unwatched(on),
                     Some(QueryEdit::Genre(id)) => self.set_genre_by_id(id.as_deref()),
                     Some(QueryEdit::LibraryType(library_type)) => self.set_library_type(library_type),
+                    Some(QueryEdit::Folder(path)) => self.set_folder(path),
                     None => true,
                 }
             }
@@ -1965,14 +2034,29 @@ impl BrowseState {
         }
         crate::stores::StoreOutcome { changed: true, endpoints }
     }
+    /// **The strip's own generation** — bumped when the pills a reader would SEE change: a
+    /// favourite switched on or off, a library renamed, or the table reordered.
+    ///
+    /// It used to be a two-bit mask over [`TAB_KINDS`], which was enough while a pill was a TYPE.
+    /// A pill is a LIBRARY now (spec `bibliotecas-carpetas-pills` S1/S5), so the mask would miss
+    /// the two changes the strip must follow: a second library of a type ADDING a pill (the
+    /// owner's very report), and a rename re-labelling one. It fingerprints the doors themselves —
+    /// source, key, title, in table order — because that is exactly what `app::chrome` draws.
     fn refresh_tab_shape(&mut self) {
-        let mask = TAB_KINDS.iter().enumerate().fold(0u32, |mask, (i, &kind)| {
-            if self.tab_has_favorite(kind) {
-                mask | (1 << i)
-            } else {
-                mask
+        let mut fingerprint = 0xcbf2_9ce4_8422_2325u64; // FNV-1a, the hash `sha256`-free lane
+        let mut mix = |bytes: &[u8]| {
+            for byte in bytes {
+                fingerprint = (fingerprint ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
             }
-        });
+        };
+        for section in self.sections.iter().filter(|section| section.pinned) {
+            let sid = self.sources.get(section.src).map_or(0, |source| u32::from(source.sid.raw()));
+            mix(&sid.to_le_bytes());
+            mix(&section.key.to_le_bytes());
+            mix(section.title.as_bytes());
+            mix(&[0]);
+        }
+        let mask = (fingerprint ^ (fingerprint >> 32)) as u32;
         if mask != self.tab_shape {
             self.tab_shape = mask;
             self.tabs_gen = self.tabs_gen.wrapping_add(1);
@@ -2761,6 +2845,12 @@ pub(crate) type Discovered = (i64, String, SecKind, bool);
 /// A library section's TYPE — the product's closed type list, and the unit the tab projection
 /// ([`tabs`]) compares by.
 ///
+/// **A library's type is not a strip destination.** [`TAB_KINDS`] records the reversal: the strip
+/// publishes one pill per favourite LIBRARY (`DirectoryView::tab_libraries`), because two libraries
+/// of one type were unreachable from the bar. This enum keeps its job — what a section IS, for the
+/// level below the grid ([`crate::screens::library`], its sort/filter rules and `LibraryReq`) — so a
+/// per-library pill needs no new variant here.
+///
 /// It replaced an `is_show: bool`, and the reason is the projection rather than tidiness: "does any
 /// owned library have this kind" is the test that decides whether a friend's library gets its own
 /// pill, and with one value a second type would silently ride the *Movies* pill and its content
@@ -2882,28 +2972,38 @@ fn activate_source_of(_i: usize) {
     // was a single server. Kept as a named no-op rather than deleted at the call site so the next
     // person to reach for a re-point here finds this note first.
 }
-// ---- the TAB projection: which sections get a pill in the shared top strip -------------------
+// ---- the STRIP projection: which sections get a pill in the shared top strip ------------------
 //
-// **A pill is a TYPE, never a person.** Discovery resolves each type to an owned library first,
-// then the first shared library of that type.
+// **A pill is a LIBRARY** (spec `bibliotecas-carpetas-pills`, S1/S5; owner verdict "Pill por
+// biblioteca"). It was a TYPE — one Movies pill, one TV Shows pill, resolved to an owned library
+// first and then to the first shared one — and the owner's report is what that cost: "en el menu
+// principal superior no nos aparecen todas las bibliotecas solamente series y peliculas". The
+// reason is one line in `convert::section`: every non-Series Jellyfin view (Documentaries, mixed,
+// Home Videos, Music Videos) folds into the movie kind, so a household with two movie-shaped
+// libraries could only ever see ONE of them from the bar.
 //
-// The consequence is the property B was written for: the strip is a constant width at one friend
-// or at ten. Put source in the strip instead and three friends measure 2133px against a 1540 track.
-// Source rides inside the library pill's own label instead, so adding people never reshapes this strip.
+// The strip is therefore one pill per FAVOURITE library, in the section table's order, labelled
+// with that library's own title, and `ui::widgets::Pill::Section` carries a `TabLibrary`
+// (server + section key) rather than a type. The two properties the type design was built for are
+// kept and re-derived:
 //
-// **What DOES reshape it is the favourite switch, and that is the change of 2026-09-05.** Movies
-// and TV Shows were permanent destinations — `tab_count` was a constant 2 and `tabs_gen` a
-// constant 1 — because the switch governed Home alone. It governs the whole app now, so a type
-// whose last favourite library is switched off draws no pill: keeping the pill and drawing an
-// empty screen behind it is the "tab that leads to nothing" the design rejects, arrived at from
-// the other direction, and the switch is the user's own instruction not to be shown that content.
+// * **still a constant width per FAVOURITE SET, never per source.** Source rides inside the
+//   library's own label, so a friend joining does not reshape the strip;
+// * **still governed by the switch, not permanent.** A type whose last favourite library is
+//   switched off drew no pill; a library switched off draws no pill. Because that can change the
+//   strip under a held cursor, a strip POSITION is not a stable name — which is why the pill is
+//   keyed by identity and why [`refresh_tab_shape`] fingerprints the doors (identities AND titles)
+//   rather than a two-bit type mask.
 //
-// The cost is that a strip POSITION is no longer a stable name for a destination. That is why
-// `ui::widgets::Pill::Section` carries a `SecKind` and not a tab index, and why anything holding a
-// strip cursor across frames must hold a `Pill` rather than a `usize`.
+// The press path is where the old model is finally gone: each of the three bar-wearing screens
+// decodes `elem - STRIP_BASE` into a [`crate::browse::view::StripTab`] through
+// [`crate::browse::view::StripDoors`], so a pill press names the library it drew.
 
-/// Every type this product has a pill for, in strip order. A pill is only DRAWN when the
-/// favourite set can fill it — see [`tab_kinds`] — so this is the vocabulary, not the strip.
+/// The wire types this product can name. **NOT the strip's vocabulary** since spec
+/// `bibliotecas-carpetas-pills` (S1/S5): `SecKind` is what a section IS — the library screen's own
+/// level, its sort/filter rules, `LibraryReq` — and the pill set is
+/// [`crate::browse::view::DirectoryView::tab_libraries`]. It stays because the two questions are
+/// different ones, and only this one is answerable from a Jellyfin `CollectionType`.
 pub(crate) const TAB_KINDS: [SecKind; 2] = [SecKind::Movie, SecKind::Show];
 
 // ---- favourites: the ONE control, it governs the WHOLE APP, and it is PER PROFILE ------------
@@ -3301,6 +3401,12 @@ pub(crate) fn set_pinned_for_owner_test(state: &mut BrowseState, index: usize, o
     if let Some(section) = state.sections.get_mut(index) {
         section.pinned = on;
     }
+    // A favourite IS the strip's shape (spec `bibliotecas-carpetas-pills`, S1/S5): the real switch
+    // goes through `bump_sections_gen` -> `refresh_tab_shape`, and a test that flipped the field
+    // without asking the strip to re-publish would grade a bar that no press could see. The whole
+    // bump, not just the fingerprint: the shape alone leaves an already-captured DIRECTORY holding
+    // the pre-flip rows, so the doors a press would decode are still the old ones.
+    state.bump_sections_gen();
 }
 
 #[cfg(test)]
@@ -3563,6 +3669,10 @@ mod reachability_tests;
 
 #[cfg(test)]
 mod library_type_tests;
+
+#[cfg(test)]
+#[path = "browse_drill_in_tests.rs"]
+mod drill_in_tests;
 
 #[cfg(test)]
 #[path = "browse_sort_memory_tests.rs"]

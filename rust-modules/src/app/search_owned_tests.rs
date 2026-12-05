@@ -524,6 +524,18 @@ fn owned_search_unrelated_store_notice_cannot_ack_a_net_zero_edit_batch() {
     assert!(owned_search_probe(&d).contains("pending=false"));
 }
 
+/// **The shared bar's keys as the container published them** — the chip is pushed first and the
+/// doors after it, so Search is the LAST door and the chip is the first member. Read rather than
+/// hardcoded: the strip is `Home=+0`, one pill per favourite LIBRARY, `Search=+N+1`, chip `+N+2`
+/// (spec `bibliotecas-carpetas-pills`, S1/S5), so no offset is a constant any more.
+fn strip_search(d: &Dispatcher<AppHost>) -> u32 {
+    d.nav.tabs.strip.last().expect("the Search door is published last").elem
+}
+
+fn strip_chip(d: &Dispatcher<AppHost>) -> u32 {
+    d.nav.tabs.strip.first().expect("the chip is published first").elem
+}
+
 #[test]
 fn owned_search_keeps_several_commits_while_the_frame_view_is_frozen() {
     let _serial = nj_base::testlock::serial();
@@ -571,8 +583,8 @@ fn owned_search_opens_system_ownership_and_empty_down_keeps_editing() {
     assert!(owned_search_probe(&d).contains("editing=false"));
     assert_eq!(d.nav.tabs.stack.depth(), 1);
     frame(&mut d, &mut rig, AppArg::Search, tick(4), script_key(Key::Up, tick(4)));
-    assert_eq!(d.focus().unwrap().elem, crate::ui::dispatch::STRIP_BASE + 3,
-        "UP from the field chooses Search's own shared-strip pill");
+    assert_eq!(Some(d.focus().unwrap().elem), Some(strip_search(&d)),
+        "UP from the field chooses Search's own shared-strip pill, whatever its offset");
 }
 
 #[test]
@@ -727,15 +739,16 @@ fn owned_search_walks_the_shared_strip_to_the_chip_and_back_to_the_field() {
     frame(&mut d, &mut rig, AppArg::Search, tick(0), vec![]);
     let field = d.focus().unwrap();
     let base = crate::ui::dispatch::STRIP_BASE;
+    let (search, chip) = (strip_search(&d), strip_chip(&d));
 
     frame(&mut d, &mut rig, AppArg::Search, tick(1), script_key(Key::Up, tick(1)));
-    assert_eq!(d.focus().map(|key| key.elem), Some(base + 3),
+    assert_eq!(d.focus().map(|key| key.elem), Some(search),
         "▲ lands under the pill the screen is drawn as selected on");
 
     for i in 2..10 {
         frame(&mut d, &mut rig, AppArg::Search, tick(i), script_key(Key::Left, tick(i)));
     }
-    assert_eq!(d.focus().map(|key| key.elem), Some(base + 4),
+    assert_eq!(d.focus().map(|key| key.elem), Some(chip),
         "◀ walks the pills to the profile chip and stops there rather than wrapping");
 
     frame(&mut d, &mut rig, AppArg::Search, tick(10), script_key(Key::Right, tick(10)));
@@ -744,6 +757,113 @@ fn owned_search_walks_the_shared_strip_to_the_chip_and_back_to_the_field() {
 
     frame(&mut d, &mut rig, AppArg::Search, tick(11), script_key(Key::Down, tick(11)));
     assert_eq!(d.focus(), Some(field), "▼ off the bar lands on the field, whatever pill it was on");
+}
+
+/// **A library pill pressed on Search names THAT library, and the app's own door enters it**
+/// (spec `bibliotecas-carpetas-pills`, S1/S5) — the product answer to "what does the bar do from
+/// Search?" is that Search ENTERS the library, never that the press is ignored.
+///
+/// Both halves are graded here because the dispatcher harness is where an owned screen's press is
+/// observable: what the screen EMITS (`SearchReq::Library`, whose identity must be the library it
+/// drew — the fixture's Documentaries library is `SecKind::Movie` off the wire exactly like the
+/// Movies beside it, so a type-shaped request would name the wrong one), and what the app does with
+/// it (`bridge::nav_library`, which `content::search_requests` calls for this very request).
+#[test]
+fn a_library_pill_pressed_on_search_enters_that_library_not_its_type() {
+    let _serial = nj_base::testlock::serial();
+    let session = crate::catalog::session::TempSession::new("owned-search-library-pill");
+    session.watching("synthetic-search-library-pill");
+    crate::catalog::reset_servers_for_test();
+    // Two REGISTERED sources: an unregistered fixture source is wiped by the session's own roster
+    // sync a frame later, so the table has to be one the bridge would really hold.
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) { crate::catalog::reset_servers_for_test(); }
+    }
+    let _cleanup = Cleanup;
+    let own = crate::catalog::register_for_test("search-pill-own", "127.0.0.1", 9, "synthetic", "fixture");
+    let shared = crate::catalog::register_for_test("search-pill-shared", "127.0.0.1", 10, "synthetic", "fixture");
+    crate::catalog::set_current(own);
+    let mut d = Dispatcher::<AppHost>::new();
+    let mut rig = Bridge::for_test(|| 0);
+    rig.stores.browse.borrow_mut().seed_registered_table_for_test([own, shared]);
+    {
+        let mut browse = rig.stores.browse.borrow_mut();
+        browse.append_section_for_test(0, 3, "Documentaries", crate::stores::browse::SecKind::Movie);
+        // The favourite switch is the strip's shape: a second movie-shaped library is a pill only
+        // when the profile left it ON. `set_pinned_for_test` is the switch's own entry point.
+        browse.set_pinned_for_test(4, true);
+        browse.seed_items_for_test(6);
+        // A section reveal waits on the document ABOVE its grid: without an answer for the
+        // pressed library its shelves stay un-settled and the mount's section never commits.
+        for section in 0..5 { browse.seed_shelves_for_test(section, &[], 3); }
+    }
+    rig.refresh_browse_directory();
+    frame(&mut d, &mut rig, AppArg::Search, tick(0), vec![]);
+    for i in 1..6 { frame(&mut d, &mut rig, AppArg::Search, tick(i), vec![]); }
+
+    // PREMISE: the pressed pill's library is NOT the one the TYPE would open, and the store is
+    // not already standing on it — otherwise this could pass without decoding the press at all.
+    let view = rig.directory.view();
+    let pressed = view.tab_library(2).expect("a third favourite library");
+    assert_eq!(view.tab_library_title(pressed), Some("Documentaries"));
+    let pressed_section = view
+        .sections()
+        .iter()
+        .position(|section| (section.sid, section.key) == (Some(pressed.0), pressed.1))
+        .expect("the pill's library is a section");
+    assert_ne!(
+        view.preferred(crate::stores::browse::SecKind::Movie),
+        Some(pressed_section),
+        "premise: a type door would open the OTHER movie-shaped library"
+    );
+    assert_eq!(view.current(), Some(0), "premise: the store is not on the pressed library");
+    let offset = crate::app::chrome::pill_of(view, crate::app::chrome::Pill::Library(pressed))
+        .expect("the pressed library wears a pill");
+
+    let entry = d.nav.top_page().unwrap().id;
+    let instance = d.nav.instance_of(entry).expect("Search owns this page");
+    let elem = crate::ui::dispatch::STRIP_BASE + offset as u32;
+    d.set_focus_in(Some(FocusKey { entry, elem }), Some(crate::ui::containers::tabs::STRIP));
+    frame(&mut d, &mut rig, AppArg::Search, tick(10), vec![]);
+    // **The OK press as the dispatcher delivers it to a BARE control**: an `Activate` for the
+    // focused pill (`ui::dispatch`'s Ok-down arm). Driving the key itself would only re-derive
+    // this delivery through the press spring the pill does not use.
+    d.emit(
+        MachineId::Nav,
+        Fx::Deliver(
+            MachineId::Instance(instance),
+            Delivery::Screen(ScreenEvent::Activate(elem)),
+        ),
+    );
+    for i in 11..15 { frame(&mut d, &mut rig, AppArg::Search, tick(i), vec![]); }
+
+    let requests = rig.take_search_reqs();
+    let named: Vec<(crate::catalog::ServerId, i64)> = requests.iter()
+        .filter_map(|(_, req, _)| match req {
+            crate::screens::registry::SearchReq::Library { sid, key } => Some((*sid, *key)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named, vec![pressed],
+        "the press names the library it drew; requests={:?}",
+        requests.iter().map(|(_, req, _)| req).collect::<Vec<_>>());
+    assert!(!requests.iter().any(|(_, req, _)|
+            matches!(req, crate::screens::registry::SearchReq::Tab(_))),
+        "a library pill is not a TYPE door, and Search must not leave for one");
+
+    // …and the effect the app performs for that request lands the page on the pressed library.
+    super::nav_library(&mut d, &mut rig, pressed, None);
+    for i in 20..100 { super::frame(&mut d, &mut rig, tick(i), vec![]); }
+    assert!(
+        d.nav.top_page().is_some_and(|page| page.arg.same_instance(&AppArg::Library)),
+        "Search ENTERS the library it pressed rather than ignoring the press"
+    );
+    assert_eq!(
+        rig.directory.view().current(),
+        Some(pressed_section),
+        "…and the page is on THAT library, not on the type's preferred one"
+    );
 }
 
 /// What the `/tmp/nativejelly-search[=<query>]` boot trigger now does, once the retired legacy

@@ -23,6 +23,10 @@ pub(crate) struct ListingSnapshot {
 struct ListingData {
     id: ListingId,
     library_type: super::LibraryType,
+    /// **The folder chain this listing is inside** (spec `bibliotecas-carpetas-pills` S2/S4), from
+    /// the library's own level down; `[]` is that level. Captured with the rest of the query so a
+    /// retained publication can never be read against a folder the store has since left.
+    folder: Arc<Vec<String>>,
     total: i64,
     fetch: SecFetch,
     items: SecItems,
@@ -96,6 +100,15 @@ impl ListingSnapshot {
         self
     }
 
+    /// A listing inside the folder chain `path` (`[]` is the library's own level).
+    #[cfg(test)]
+    pub(crate) fn with_folder(mut self, path: Vec<String>) -> Self {
+        if let Some(data) = &mut self.data {
+            data.folder = Arc::new(path);
+        }
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn with_page(mut self, start: usize, items: Vec<crate::catalog_fetch::PmsMovie>) -> Self {
         if let Some(data) = &mut self.data {
@@ -130,6 +143,7 @@ impl ListingSnapshot {
                     section: 1,
                 },
                 library_type: super::LibraryType::default(),
+                folder: Arc::default(),
                 total: items.len() as i64,
                 fetch: SecFetch::Ready,
                 items: SecItems::from_vec(items),
@@ -221,19 +235,33 @@ impl<'a> ListingView<'a> {
         self.0.data.as_ref().is_some_and(|s| s.sort_desc)
     }
     /// The genre filter AS APPLIED — `None` while a type the filters do not apply to is listed
-    /// ([`super::LibraryType::filters`]).
+    /// ([`super::LibraryType::filters`]), or while a folder's directory is listed.
     pub(crate) fn genre(self) -> Option<&'a GenreEntry> {
         let data = self.0.data.as_ref()?;
         data.library_type.filters().then_some(())?;
+        self.filters_apply().then_some(())?;
         data.genre.as_deref()
     }
     /// The Unwatched filter AS APPLIED — `false` while collections are listed, even though the
-    /// section keeps the switch for when its own type is listed again.
+    /// section keeps the switch for when its own type is listed again; and `false` inside a folder,
+    /// which lists a directory rather than one type's articles.
     pub(crate) fn unwatched(self) -> bool {
         self.0.data.as_ref().is_some_and(|s| s.unwatched && s.library_type.filters())
+            && self.filters_apply()
     }
     pub(crate) fn library_type(self) -> super::LibraryType {
         self.0.data.as_ref().map_or(super::LibraryType::default(), |s| s.library_type)
+    }
+    /// **The folder chain this listing is inside**, from the library's own level down; `[]` is that
+    /// level. The page reads it to know what BACK leaves and what a `Folder` row drills into.
+    pub(crate) fn folder(self) -> &'a [String] {
+        self.0.data.as_ref().map_or(&[], |s| s.folder.as_slice())
+    }
+    /// Whether the filters the heading row offers could act here. A folder lists a directory, so
+    /// they cannot — [`super::SecState::query_filters`] sends neither, the same rule
+    /// [`super::LibraryType::filters`] sets for collections.
+    pub(crate) fn filters_apply(self) -> bool {
+        self.folder().is_empty()
     }
     pub(crate) fn rail_available(self) -> bool {
         self.id().is_some()
@@ -302,6 +330,7 @@ impl super::BrowseState {
                 .map(|(id, state)| ListingData {
                     id,
                     library_type: state.library_type,
+                    folder: state.folder.clone(),
                     total: state.total,
                     fetch: state.fetch,
                     items: state.items.clone(),
@@ -326,6 +355,99 @@ pub(crate) struct SectionView {
     pub(crate) key: i64,
     pub(crate) kind: super::SecKind,
     pub(crate) row: super::SrcRow,
+}
+
+/// One library as a STRIP DESTINATION: the server it lives on and its section key. The pair rather
+/// than the key alone, because a section key is server-local (`LibrarySectionIdentity`'s rule) —
+/// two servers number their libraries from 1.
+pub(crate) type TabLibrary = (ServerId, i64);
+
+/// **A destination on the shared top strip** (spec `bibliotecas-carpetas-pills`, S1/S5, owner
+/// verdict "Pill por biblioteca").
+///
+/// The strip used to name TYPES (`SecKind::Movie`/`Show`, one pill each), and the owner's report is
+/// exactly what that costs: `convert::section` folds every non-Series Jellyfin view into the movie
+/// kind, so a Documentaries, mixed or Home Videos library either borrowed the Movies pill or was
+/// unreachable from the bar — "en el menu principal superior no nos aparecen todas las bibliotecas
+/// solamente series y peliculas". A destination is now a LIBRARY, and [`TabLibrary`] is the
+/// identity it is keyed by: a strip POSITION is not one (a favourite switch adds or removes a pill,
+/// so every index after it names a different library).
+///
+/// [`StripTab::Account`] is the profile chip: it is the strip's last OFFSET
+/// ([`StripDoors::chip`]) but never a pill, which is why [`DirectoryView::strip_doors`] never
+/// yields it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StripTab {
+    Home,
+    Library(TabLibrary),
+    Search,
+    Account,
+}
+
+/// One pill of the shared strip: the OFFSET its key wears (`elem - ui::dispatch::STRIP_BASE`), the
+/// destination it names, and — for a library door — the type of library it lists.
+///
+/// The kind rides along because it is the one question a page still asks of a library pill: the
+/// `HomeCmd::FocusStrip(HomeTab::Movies | Shows)` doors name a TYPE (they are the dev harness's and
+/// the recorded command JSON's, not production navigation), and seating one means "the pill of the
+/// library that type opens".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StripDoor {
+    pub(crate) offset: usize,
+    pub(crate) tab: StripTab,
+    pub(crate) kind: Option<super::SecKind>,
+}
+
+/// **The shared bar's doors for one frame, as one value** — `Home`, one per favourite LIBRARY in
+/// the section table's own order (the order the Sources panel and the pins record already use),
+/// then `Search`.
+///
+/// A copyable-by-value snapshot (`Vec`, not a borrow) because the two screens that cannot name the
+/// Browse directory (`HomeScreen`, `SearchScreen` — their hosts publish only hubs and hits) still
+/// have to decode a pill press into the LIBRARY it names, and a host capability that returned a
+/// borrowed view could not be implemented by a test host holding no directory. The application
+/// builds it from [`DirectoryView::strip_doors`]; a host with no directory has no doors and no
+/// library pills, which is the honest default rather than a type projection it could not answer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StripDoors {
+    doors: Vec<StripDoor>,
+}
+
+impl StripDoors {
+    pub(crate) fn collect(view: DirectoryView<'_>) -> Self {
+        Self { doors: view.strip_doors().collect() }
+    }
+    /// Only a test host builds doors out of thin air — the application always derives them from
+    /// the retained directory (`collect`), which is where a library door's kind comes from.
+    #[cfg(test)]
+    pub(crate) fn from_doors(doors: &[(usize, StripTab, Option<super::SecKind>)]) -> Self {
+        Self {
+            doors: doors.iter().map(|&(offset, tab, kind)| StripDoor { offset, tab, kind }).collect(),
+        }
+    }
+    pub(crate) fn doors(&self) -> &[StripDoor] {
+        &self.doors
+    }
+    /// The destination strip offset `i` names, the profile chip included.
+    pub(crate) fn at(&self, i: usize) -> Option<StripTab> {
+        self.doors.iter().find(|door| door.offset == i).map(|door| door.tab)
+            .or_else(|| (i == self.chip()).then_some(StripTab::Account))
+    }
+    /// The offset that destination occupies — [`at`](Self::at)'s inverse.
+    pub(crate) fn of(&self, tab: StripTab) -> Option<usize> {
+        match tab {
+            StripTab::Account => Some(self.chip()),
+            tab => self.doors.iter().find(|door| door.tab == tab).map(|door| door.offset),
+        }
+    }
+    /// The pill of the library `kind` opens — the `HomeTab::Movies`/`Shows` seat's question.
+    pub(crate) fn of_kind(&self, kind: super::SecKind) -> Option<usize> {
+        self.doors.iter().find(|door| door.kind == Some(kind)).map(|door| door.offset)
+    }
+    /// The profile chip's offset: the first one past the last door.
+    pub(crate) fn chip(&self) -> usize {
+        self.doors.last().map_or(0, |door| door.offset + 1)
+    }
 }
 
 #[derive(Default)]
@@ -474,6 +596,14 @@ impl DirectorySnapshot {
         Self::fixture_with_sources(epoch, current, Vec::new(), sections)
     }
 
+    /// The strip's own generation (`BrowseState`'s `tabs_gen`), which `app::chrome` caches its
+    /// pill row on: a fixture that changed the doors must say so exactly as the store does.
+    #[cfg(test)]
+    pub(crate) fn with_tabs_gen(mut self, tabs_gen: u32) -> Self {
+        self.tabs_gen = tabs_gen;
+        self
+    }
+
     pub(crate) fn view(&self) -> DirectoryView<'_> {
         DirectoryView(self)
     }
@@ -510,21 +640,77 @@ impl<'a> DirectoryView<'a> {
         [super::SecKind::Movie, super::SecKind::Show].into_iter()
             .filter(|kind| self.preferred(*kind).is_some()).nth(tab)
     }
-    #[allow(dead_code)] // Consumed by the UI lane's explicit Chrome refresh signature.
-    pub(crate) fn tab_title(self, tab: usize) -> Option<&'a str> {
-        let section = self.preferred(self.tab_kind(tab)?)?;
-        self.sections().get(section).map(|section| section.row.title.as_str())
+
+    // ---- one pill per LIBRARY (spec `bibliotecas-carpetas-pills`, S1/S5) ----------------------
+    //
+    // The projection above is by TYPE, and the owner's report is exactly what that costs: a
+    // Documentaries (or mixed, or Home Videos) library reads as `SecKind::Movie` off the wire
+    // (`convert::section` folds every non-Series view into the movie kind), so it either borrows the
+    // Movies pill or is unreachable from the strip at all — "en el menu principal superior no nos
+    // aparecen todas las bibliotecas solamente series y peliculas". These answer the same questions
+    // for a LIBRARY, which is the unit the strip is meant to name.
+    //
+    // Both spellings live here on purpose: `tab_kind` is what a section IS (the library screen's
+    // own level, the sort/filter rules, `LibraryReq`), and the strip no longer asks that question.
+
+    /// **Every library the strip would publish a pill for** — one per FAVOURITE library, in the
+    /// section table's own order (the order the Sources panel and the pins record already use).
+    /// A library is `(server, section key)`: the pair, because a section key is server-local.
+    pub(crate) fn tab_libraries(self) -> impl Iterator<Item = TabLibrary> + 'a {
+        self.sections()
+            .iter()
+            .filter(|section| section.row.pinned)
+            .filter_map(|section| Some((section.sid?, section.key)))
     }
-    #[allow(dead_code)]
-    pub(crate) fn tab_count(self) -> usize {
-        [super::SecKind::Movie, super::SecKind::Show].into_iter()
-            .filter(|kind| self.preferred(*kind).is_some()).count()
+
+    /// The library at strip position `tab`, in [`tab_libraries`](Self::tab_libraries)' order —
+    /// the fixture-side twin of [`strip`](Self::strip)'s own offsets.
+    #[cfg(test)]
+    pub(crate) fn tab_library(self, tab: usize) -> Option<TabLibrary> {
+        self.tab_libraries().nth(tab)
     }
-    #[allow(dead_code)]
-    pub(crate) fn tab_of_kind(self, kind: super::SecKind) -> Option<usize> {
-        [super::SecKind::Movie, super::SecKind::Show].into_iter()
-            .filter(|candidate| self.preferred(*candidate).is_some())
-            .position(|candidate| candidate == kind)
+
+    /// The strip position of one library — the identity-keyed inverse of
+    /// [`tab_library`](Self::tab_library), so a cursor survives a pill vanishing.
+    pub(crate) fn tab_of_library(self, library: TabLibrary) -> Option<usize> {
+        self.tab_libraries().position(|candidate| candidate == library)
+    }
+
+    /// The label that library's pill wears: **the library's OWN title**, never a localized type
+    /// name — which is what makes a Documentaries pill say "Documentaries" instead of "Movies".
+    pub(crate) fn tab_library_title(self, library: TabLibrary) -> Option<&'a str> {
+        self.sections()
+            .iter()
+            .find(|section| (section.sid, section.key) == (Some(library.0), library.1))
+            .map(|section| section.row.title.as_str())
+    }
+
+    /// Whether this library is on the strip — the availability question a press asks before it
+    /// queues a section transition out of a last presented map.
+    pub(crate) fn tab_has_library(self, library: TabLibrary) -> bool {
+        self.tab_of_library(library).is_some()
+    }
+
+    /// **The strip's own doors, in strip order** (`Home`, one per favourite library, `Search`).
+    /// See [`StripDoor`] for why each one carries its offset and, for a library, its type.
+    pub(crate) fn strip_doors(self) -> impl Iterator<Item = StripDoor> + 'a {
+        // The offset arithmetic is HERE and only here: a library the register cannot name (no
+        // server) publishes no door, so the search door must count the SAME libraries
+        // `tab_libraries` yields rather than every pinned row.
+        let search = self.tab_libraries().count() + 1;
+        std::iter::once(StripDoor { offset: 0, tab: StripTab::Home, kind: None }).chain(
+            self.sections().iter().filter(|section| section.row.pinned)
+                .filter_map(|section| Some((section.sid?, section.key, section.kind)))
+                .enumerate()
+                .map(|(tab, (sid, key, kind))| StripDoor {
+                    offset: tab + 1, tab: StripTab::Library((sid, key)), kind: Some(kind),
+                }),
+        ).chain(std::iter::once(StripDoor { offset: search, tab: StripTab::Search, kind: None }))
+    }
+
+    /// {@link StripDoors} as one value: both directions and the chip's offset from one projection.
+    pub(crate) fn strip(self) -> StripDoors {
+        StripDoors::collect(self)
     }
     #[allow(dead_code)]
     pub(crate) fn library_titles(self, sid: ServerId) -> impl Iterator<Item = &'a str> {
@@ -589,6 +775,87 @@ impl<'a> DirectoryView<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **One pill per favourite LIBRARY, labelled with the library's own name, with the layout the
+    /// press decoder and the bar agree on** — spec `bibliotecas-carpetas-pills` S1/S5.
+    ///
+    /// The libraries below are the case the type projection gets wrong: two of them are
+    /// `SecKind::Movie` on the wire (a Movies library and a Documentaries one — `convert::section`
+    /// folds every non-Series view into the movie kind), so the type strip could only ever show one
+    /// Movies pill for both, and the owner's report is that the second is unreachable from the bar.
+    ///
+    /// It pins the ORDER and the OFFSETS (`Home=+0`, `library i=+1+i`, `Search=+N+1`,
+    /// `chip=+N+2`) because the three pages decode a press through these doors: an offset that
+    /// disagreed with `app::chrome`'s keys would send a press to another library.
+    #[test]
+    fn every_favourite_library_is_a_pill_named_after_itself() {
+        let one = ServerId::from_raw(0);
+        let two = ServerId::from_raw(1);
+        let section = |sid: ServerId, key: i64, kind: super::super::SecKind, title: &str, pinned: bool| {
+            SectionView {
+                sid: Some(sid),
+                key,
+                kind,
+                row: super::super::SrcRow { section: key as usize, title: title.into(),
+                    pinned, ..Default::default() },
+            }
+        };
+        use super::super::SecKind::{Movie, Show};
+        let directory = DirectorySnapshot::fixture(9, 0, vec![
+            section(one, 1, Movie, "Movies", true),
+            section(one, 2, Show, "TV Shows", true),
+            section(one, 3, Movie, "Documentaries", true),
+            section(two, 1, Movie, "Ana's films", true),
+            // …and a library the switch left OFF draws no pill at all, which is why a strip
+            // position may never be used as a name.
+            section(two, 2, Movie, "Hidden", false),
+        ]);
+        let view = directory.view();
+        let libraries: Vec<TabLibrary> = view.tab_libraries().collect();
+        assert_eq!(libraries, vec![(one, 1), (one, 2), (one, 3), (two, 1)]);
+        let titles: Vec<&str> = libraries.iter()
+            .map(|library| view.tab_library_title(*library).expect("a pill has its library's title"))
+            .collect();
+        assert_eq!(titles, ["Movies", "TV Shows", "Documentaries", "Ana's films"],
+            "a pill is labelled by the LIBRARY, not by a localized kind name");
+        assert_eq!(view.tab_library(2), Some((one, 3)));
+        assert_eq!(view.tab_of_library((one, 3)), Some(2));
+        assert!(view.tab_has_library((two, 1)));
+        assert!(!view.tab_has_library((two, 2)), "a switched-off library is not a destination");
+        assert_eq!(view.tab_library(4), None);
+
+        // The strip NOW: Home, one pill per favourite library, Search, then the profile chip.
+        let strip = view.strip();
+        let doors: Vec<(usize, StripTab)> =
+            strip.doors().iter().map(|door| (door.offset, door.tab)).collect();
+        assert_eq!(doors, vec![
+            (0, StripTab::Home),
+            (1, StripTab::Library((one, 1))),
+            (2, StripTab::Library((one, 2))),
+            (3, StripTab::Library((one, 3))),
+            (4, StripTab::Library((two, 1))),
+            (5, StripTab::Search),
+        ], "Home=+0, library i=+1+i in favourite order, Search=+N+1");
+        assert_eq!(strip.chip(), 6, "chip=+N+2, one past the last door");
+        assert_eq!(strip.at(0), Some(StripTab::Home));
+        assert_eq!(strip.at(3), Some(StripTab::Library((one, 3))));
+        assert_eq!(strip.at(5), Some(StripTab::Search));
+        assert_eq!(strip.at(6), Some(StripTab::Account));
+        assert_eq!(strip.at(7), None);
+        for offset in 0..=strip.chip() {
+            let tab = strip.at(offset).expect("every published offset names a destination");
+            assert_eq!(strip.of(tab), Some(offset), "offset {offset} round-trips by identity");
+        }
+        assert_eq!(strip.of(StripTab::Library((two, 2))), None,
+            "a library the switch left off borrows no other pill");
+        assert_eq!(strip.of_kind(Show), Some(2), "the type doors seat the library that type opens");
+        assert_eq!(strip.of_kind(Movie), Some(1));
+
+        // PRESERVE: what a section IS did not move — the library screen's own level still reads
+        // the wire type, and the first one that has a favourite still opens first.
+        assert_eq!(view.tab_kind(0), Some(Movie));
+        assert_eq!(view.preferred(Show), Some(1));
+    }
 
     #[test]
     fn listing_page_delta_names_only_the_replaced_immutable_page() {

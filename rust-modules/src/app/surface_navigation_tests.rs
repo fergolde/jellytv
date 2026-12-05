@@ -1140,3 +1140,128 @@ fn a_second_open_of_the_pending_detail_page_leaves_no_seed_behind() {
     assert_eq!(d.nav.tabs.stack.depth(), 2, "one detail page, not two");
     assert!(rig.mounter.seed.is_none(), "no unspent seed is left for a later mount");
 }
+
+/// **A library pill pressed on Home names THAT library, and Home's own door enters it** (spec
+/// `bibliotecas-carpetas-pills`, S1/S5) — the bar is the same control on all three pages, and the
+/// owner's report is what the old type strip cost: a second movie-shaped library had no pill of
+/// its own and no way in.
+///
+/// Home publishes hubs and nothing else, so this also grades the host capability the press decodes
+/// through (`HomeLike::strip`): the empty default would leave every library pill unrecognisable
+/// here, and the fixture's Documentaries library is the case that tells a LIBRARY apart from a TYPE.
+#[test]
+fn a_library_pill_pressed_on_home_enters_that_library() {
+    let _guard = nj_base::testlock::serial();
+    let session = crate::catalog::session::TempSession::new("home-library-pill");
+    session.watching("synthetic-home-library-pill");
+    crate::catalog::reset_servers_for_test();
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) { crate::catalog::reset_servers_for_test(); }
+    }
+    let _cleanup = Cleanup;
+    let own = crate::catalog::register_for_test("home-pill-own", "127.0.0.1", 13, "synthetic", "fixture");
+    let shared = crate::catalog::register_for_test("home-pill-shared", "127.0.0.1", 14, "synthetic", "fixture");
+    crate::catalog::set_current(own);
+    let mut d = Dispatcher::<AppHost>::new();
+    let mut rig = Bridge::for_test(|| 0);
+    rig.stores.hubs.seed_for_test(3, crate::catalog_fetch::HubState::Ready);
+    rig.stores.browse.borrow_mut().seed_registered_table_for_test([own, shared]);
+    {
+        let mut browse = rig.stores.browse.borrow_mut();
+        browse.append_section_for_test(0, 3, "Documentaries", crate::stores::browse::SecKind::Movie);
+        browse.set_pinned_for_test(4, true);
+        browse.seed_items_for_test(12);
+        // A section reveal waits on the document above its grid, so the fade that carries the
+        // mount's section to its floor wants an answer for every published library.
+        for index in 0..5 { browse.seed_shelves_for_test(index, &[], 3); }
+    }
+    rig.refresh_browse_directory();
+    for i in 0..40 { frame(&mut d, &mut rig, AppArg::Home, tick(i), vec![]); }
+
+    let view = rig.directory.view();
+    let pressed = view.tab_library(2).expect("a third favourite library");
+    assert_eq!(view.tab_library_title(pressed), Some("Documentaries"));
+    let pressed_index = view
+        .sections()
+        .iter()
+        .position(|s| (s.sid, s.key) == (Some(pressed.0), pressed.1))
+        .expect("the pill's library is a section");
+    assert_ne!(view.preferred(crate::stores::browse::SecKind::Movie), Some(pressed_index),
+        "premise: a type door would open the OTHER movie-shaped library");
+    let offset = crate::app::chrome::pill_of(view, crate::app::chrome::Pill::Library(pressed))
+        .expect("the pressed library wears a pill");
+    let elem = crate::ui::dispatch::STRIP_BASE + offset as u32;
+    let entry = d.nav.top_page().unwrap().id;
+    let instance = d.nav.top_page().unwrap().inst.as_ref().unwrap().id;
+    d.set_focus_in(Some(FocusKey { entry, elem }), Some(crate::ui::containers::tabs::STRIP));
+    frame(&mut d, &mut rig, AppArg::Home, tick(40), vec![]);
+    d.emit(
+        MachineId::Nav,
+        Fx::Deliver(
+            MachineId::Instance(instance),
+            Delivery::Screen(ScreenEvent::Activate(elem)),
+        ),
+    );
+    for i in 41..45 { frame(&mut d, &mut rig, AppArg::Home, tick(i), vec![]); }
+    let named: Vec<(crate::catalog::ServerId, i64)> = rig.take_home_reqs().into_iter()
+        .filter_map(|(_, req, _)| match req {
+            HomeReq::Library { sid, key } => Some((sid, key)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named, vec![pressed], "the press names the library it drew");
+
+    // …and the app's own door enters THAT library, starting the page on it rather than on the
+    // type's preferred one.
+    super::nav_library(&mut d, &mut rig, pressed, None);
+    for i in 45..160 { super::frame(&mut d, &mut rig, tick(i), vec![]); }
+    assert!(d.nav.top_page().is_some_and(|page| page.arg.same_instance(&AppArg::Library)),
+        "a library pill leaves Home for the Library");
+    assert_eq!(rig.directory.view().current(), Some(pressed_index),
+        "the page starts on the pressed library, not on the type's preferred one");
+}
+
+/// **Home is not seated on a library pill** — a LIBRARY has no `HomeTab` (spec
+/// `bibliotecas-carpetas-pills`, S1/S5), so `nav_tab`'s Home arm drops the press as a seat and Home
+/// comes up on its hero. Seating the TYPE pill the library folds into would put the cursor on
+/// somebody else's library, which is the confusion this whole change removes.
+///
+/// PRESERVE: the fixed Home door is still a seat — a person pressing it asks for the bar.
+#[test]
+fn home_comes_up_on_its_hero_when_the_press_was_a_library_pill() {
+    let _guard = nj_base::testlock::serial();
+    let session = crate::catalog::session::TempSession::new("home-pill-seat");
+    session.watching("synthetic-home-pill-seat");
+    crate::catalog::reset_servers_for_test();
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) { crate::catalog::reset_servers_for_test(); }
+    }
+    let _cleanup = Cleanup;
+    let own = crate::catalog::register_for_test("home-seat-own", "127.0.0.1", 15, "synthetic", "fixture");
+    let shared = crate::catalog::register_for_test("home-seat-shared", "127.0.0.1", 16, "synthetic", "fixture");
+    crate::catalog::set_current(own);
+    let mut d = Dispatcher::<AppHost>::new();
+    let mut rig = Bridge::for_test(|| 0);
+    rig.stores.hubs.seed_for_test(3, crate::catalog_fetch::HubState::Ready);
+    rig.stores.browse.borrow_mut().seed_registered_table_for_test([own, shared]);
+    rig.refresh_browse_directory();
+    for i in 0..40 { frame(&mut d, &mut rig, AppArg::Home, tick(i), vec![]); }
+    let library = rig.directory.view().tab_library(1).expect("a favourite library");
+    let base = crate::ui::dispatch::STRIP_BASE;
+
+    super::nav_tab(&mut d, &mut rig, crate::screens::registry::HomeTab::Home,
+        Some(crate::app::chrome::Pill::Library(library)), None);
+    for i in 40..80 { frame(&mut d, &mut rig, AppArg::Home, tick(i), vec![]); }
+    assert!(d.nav.top_page().is_some_and(|page| page.arg.same_instance(&AppArg::Home)));
+    assert!(d.focus().is_some_and(|key| key.elem < base),
+        "a library pill is not a HomeTab: Home comes up on its hero, focus={:?}", d.focus());
+
+    // PRESERVE — the fixed Home door still seats its own pill.
+    rig.home_command(crate::screens::registry::HomeCmd::FocusStrip(
+        crate::screens::registry::HomeTab::Home));
+    for i in 80..120 { frame(&mut d, &mut rig, AppArg::Home, tick(i), vec![]); }
+    assert_eq!(d.focus().unwrap().elem, base,
+        "the Home pill is still a seat: it is a fixed door, not a library");
+}

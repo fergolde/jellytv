@@ -5377,19 +5377,30 @@ impl TabStrip {
 }
 
 // ---- The shared top tab row: profile chip leads at the margin, the global destinations
-// (Home | Movies | TV Shows | Search) sit CENTERED — the tvOS tab-bar idiom. Drawn by BOTH the Home screen and the
-// Library screen so they read as one global tab bar; the pill rects live here so both
-// screens' pointer paths share [`tab_pill_at`]. ----
-/// The global destinations: **Home, then a pill per type that HAS a favourite library, then
-/// Search** — two to four of them.
+// (Home | one pill per favourite LIBRARY | Search) sit CENTERED — the tvOS tab-bar idiom. Drawn by
+// BOTH the Home screen and the Library screen so they read as one global tab bar; the pill rects
+// live here so both screens' pointer paths share [`tab_pill_at`]. ----
+/// The global destinations: **Home, then a pill per FAVOURITE LIBRARY, then Search**.
 ///
-/// Movies and TV Shows are still TYPE pills rather than discovered Plex sections, so discovery,
-/// failure and roster changes never REORDER navigation and a friend's tenth film library never adds
-/// a stop. **What changed on 2026-09-05 is that they can be REMOVED**: the Favorite libraries
-/// switch governs the strip, so a type left with no favourite draws no pill at all
-/// (`browse::tab_has_favorite`). This doc said "never remove or reorder"; half of it is still the
-/// deliverable and half of it is now the opposite, which is why [`Pill::Section`] carries a
-/// `SecKind` — a bare index means something different once a pill can vanish.
+/// **A pill is a LIBRARY, not a type** (spec `bibliotecas-carpetas-pills`, S1/S5, owner verdict
+/// "Pill por biblioteca"). It was "Home, then a pill per type that HAS a favourite library, then
+/// Search", and the owner's report is what that cost: a Documentaries, mixed or Home Videos library
+/// is `SecKind::Movie` off the wire (`convert::section`), so two or more movie-shaped libraries
+/// shared ONE Movies pill and the rest of the household's shelves were unreachable from the bar —
+/// "en el menu principal superior no nos aparecen todas las bibliotecas solamente series y
+/// peliculas". Each pill is now labelled with its library's OWN title.
+///
+/// The two earlier promises survive, re-derived:
+///
+/// * **the switch governs the strip** — a library switched off draws no pill, exactly as a type
+///   left with no favourite did;
+/// * **a pill is an IDENTITY, never a position** — and now a stronger one: `Pill::Library` carries
+///   a server and a section key, because a favourite switch (or a rename, or a second library of
+///   the same type) renumbers everything after it. A bare index would name a different library.
+///
+/// The layout the three bar-wearing pages and this widget share is
+/// `stores::browse::StripDoors`: `Home=+0`, `library i=+1+i` in favourite order, `Search=+N+1`,
+/// `chip=+N+2`.
 /// The Search pill is SQUARE: 60×60, the icon's own air rather than a word's, so a mark does not
 /// wear the padding a label needs (`ui_kits/tv-app/SearchScreen.jsx`). Every other pill keeps
 /// [`TAB_PILL_PAD`].

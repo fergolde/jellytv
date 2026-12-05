@@ -21,12 +21,20 @@ pub(crate) fn last_played(it: &BaseItemDto) -> i64 {
     it.user_data.as_ref().and_then(|u| u.last_played_date.as_deref()).map(convert::iso_to_unix).unwrap_or(0)
 }
 
+/// The row kind of a **folder** — a directory inside a library, listed by a non-recursive page
+/// (`jf::api::lists_as_directory`). It is this data layer's to name and not a Plex type, so it
+/// takes the next free slot after [`KIND_COLLECTION`](crate::catalog_fetch::KIND_COLLECTION) and
+/// [`KIND_CHANNEL`](crate::catalog_fetch::KIND_CHANNEL). A folder is a CONTAINER: it is opened,
+/// never played, so it carries no resume point and no watch state of its own.
+pub(crate) const KIND_FOLDER: c_int = 6;
+
 fn row_kind(jf_type: &str) -> c_int {
     match jf_type {
         "Series" => 1,
         "Season" => 2,
         "Episode" => 3,
         "BoxSet" => KIND_COLLECTION,
+        "Folder" => KIND_FOLDER,
         "TvChannel" => KIND_CHANNEL,
         _ => 0,
     }
@@ -66,22 +74,22 @@ pub(crate) fn row(it: &BaseItemDto, sid: ServerId, sec: i64) -> PmsMovie {
     };
     m.unwatched = match kind {
         1 | 2 => viewed_leaves == 0 && leaves > 0,
-        KIND_COLLECTION | KIND_CHANNEL => false,
+        KIND_COLLECTION | KIND_CHANNEL | KIND_FOLDER => false,
         _ => !ud.played,
     };
     m.watched = match kind {
         1 | 2 => leaves > 0 && viewed_leaves >= leaves,
-        KIND_COLLECTION | KIND_CHANNEL => false,
+        KIND_COLLECTION | KIND_CHANNEL | KIND_FOLDER => false,
         _ => ud.played,
     };
-    if kind == KIND_COLLECTION {
+    if kind == KIND_COLLECTION || kind == KIND_FOLDER {
         m.child_count = it.child_count.unwrap_or(0).max(0);
     }
     m.title = clean(&it.name);
     m.year = it.production_year.unwrap_or(0) as c_int;
     m.rating = clean(it.official_rating.as_deref().unwrap_or(""));
     m.dur_ns = ticks::to_ms(it.run_time_ticks.unwrap_or(0)) * 1_000_000;
-    m.resume_ms = if kind == KIND_COLLECTION { 0 } else { ticks::to_ms(ud.playback_position_ticks) };
+    m.resume_ms = if matches!(kind, KIND_COLLECTION | KIND_FOLDER) { 0 } else { ticks::to_ms(ud.playback_position_ticks) };
     // Poster: an episode wears its series' poster (its own image is a 16:9 still, kept in `still`
     // for landscape tiles); a season without one of its own borrows the series'.
     let own = images::primary(it);
@@ -187,6 +195,43 @@ mod tests {
         assert!(m.thumb.ends_with("/thumb/bbbbbbbbbbbbb000000000000000000c-sp"), "{}", m.thumb);
         assert!(m.still.ends_with("/thumb/aaaaaaaaaaaaa000000000000000000b-still"), "{}", m.still);
         assert_eq!(m.show_rk, ids::intern("bbbbbbbbbbbbb000000000000000000c").to_string());
+    }
+
+    /// **A folder is a container row**, not a film: it is opened, never played, so it has no resume
+    /// point and no watch state of its own — and it keeps the child count the server sent, which is
+    /// the one fact that says how much is inside it.
+    ///
+    /// This is the one place the row builder deliberately DIVERGES from the Plex facade
+    /// (`convert::item` + `parse_item`), which has no folder type at all and would fold a directory
+    /// into kind 0: nothing in the Plex vocabulary is a folder, so there is nothing to agree with.
+    #[test]
+    fn a_folder_row_is_a_container_with_no_watch_state() {
+        let folder = dto(r#"{"Id":"36edf81507b5c8eda566778b2a316c29","Type":"Folder",
+            "Name":"Season 1 extras","ChildCount":7,
+            "UserData":{"PlaybackPositionTicks":600000000,"Played":true}}"#);
+        let m = row(&folder, ServerId::UNSET, 12);
+        assert_eq!((m.kind, m.sec), (KIND_FOLDER, 12));
+        assert_eq!((m.title.as_str(), m.child_count), ("Season 1 extras", 7));
+        assert!(!m.watched && !m.unwatched, "a folder has no watch state of its own");
+        assert_eq!(m.resume_ms, 0, "and nothing to resume");
+        assert!(m.thumb.is_empty() && m.still.is_empty(),
+            "a folder carries no art, so its cell names itself (the grid's artless rule)");
+    }
+
+    /// PRESERVE: a plain `Video`/`MusicVideo` — what a Home Videos or Music Videos library holds —
+    /// is a row that plays like a film, exactly as `convert::item_kind` reads it. Only the folder
+    /// is new.
+    #[test]
+    fn a_plain_video_still_reads_as_a_playable_row() {
+        for t in ["Video", "MusicVideo", "Movie"] {
+            let it = dto(&format!(r#"{{"Id":"36edf81507b5c8eda566778b2a316c29","Type":"{t}",
+                "Name":"Holiday","RunTimeTicks":600000000,"UserData":{{"Played":false}}}}"#));
+            let m = row(&it, ServerId::UNSET, 0);
+            assert_eq!(m.kind, 0, "{t} opens like a film");
+            assert_eq!(m.title, "Holiday");
+            assert_eq!(m.dur_ns, 60_000 * 1_000_000, "{t}");
+            assert!(m.unwatched, "{t}");
+        }
     }
 
     #[test]

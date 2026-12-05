@@ -86,20 +86,25 @@ impl TestBrowse {
         (count > 1).then_some((position + 1, count))
     }
 
+    /// **The strip's LIBRARY pills** — `Home` and `Search` are the fixed doors around them, so
+    /// they are not counted here. One per FAVOURITE library (spec `bibliotecas-carpetas-pills`,
+    /// S1/S5), in the section table's own order: a pill is a library, never a type, which is why
+    /// this is the pinned row and not `tab_kinds()`.
     pub(super) fn tab_count(&self) -> usize {
-        self.state.tab_kinds().count()
+        self.state.sections.iter().filter(|section| section.pinned).count()
     }
 
+    /// The title pill `tab` wears: the LIBRARY's own, never a localized type name.
     pub(super) fn tab_title(&self, tab: usize) -> &str {
-        match self.state.tab_kinds().nth(tab) {
-            Some(SecKind::Movie) => "Movies",
-            Some(SecKind::Show) => "TV Shows",
-            None => "",
-        }
+        self.state.sections.iter().filter(|section| section.pinned)
+            .nth(tab).map_or("", |section| section.title.as_str())
     }
 
+    /// The pill a section's own library occupies, or `None` when the switch left it off.
     pub(super) fn tab_of_section(&self, section: usize) -> Option<usize> {
-        self.state.section_kind(section).and_then(|kind| self.state.tab_of_kind(kind))
+        let pinned: Vec<usize> = self.state.sections.iter().enumerate()
+            .filter(|(_, candidate)| candidate.pinned).map(|(index, _)| index).collect();
+        pinned.iter().position(|candidate| *candidate == section)
     }
 
     pub(super) fn loading_initial(&self) -> bool {

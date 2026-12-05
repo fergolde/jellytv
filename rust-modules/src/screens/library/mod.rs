@@ -243,6 +243,24 @@ impl LibraryScreen {
         }
     }
 
+    /// **Start a fresh mount at ONE library** — the strip pill's press (spec
+    /// `bibliotecas-carpetas-pills`, S1/S5), applied by the mount itself so the page never
+    /// auto-commits to the TYPE's preferred library first and then jumps to the pressed one.
+    ///
+    /// It is the same transfer the *Library · name ⌄* row performs (a section transaction, the
+    /// cursor saved by whoever leaves), which is why it needs no logical state of its own:
+    /// `pending.section()` already IS a pending library, and `wanted_kind` is cleared so nothing
+    /// re-chooses it. The row fades OUT and applies it at the floor; here the page has not drawn
+    /// yet, so the transaction is applied at `ScreenEvent::Mount` instead (see that arm).
+    pub(crate) fn start_at(&mut self, epoch: u32, index: usize,
+        identity: crate::screens::registry::LibrarySectionIdentity, kind: SecKind) {
+        self.wanted_kind = None;
+        self.kind = kind;
+        self.initial = true;
+        self.page_fade.mount();
+        self.pending.request_section(SectionTarget { epoch, index, identity, kind });
+    }
+
     pub(crate) fn restore(&mut self, memory: &LibraryMemory) {
         self.wanted_kind = None;
         self.keys = KeyRegistry::restore(memory);
@@ -689,6 +707,22 @@ impl LibraryScreen {
         }
         if let Some(item) = self.focused_item(Some(self.key(elem)), cx).filter(|item| !item.rk.is_empty()) {
             let from_deck = self.from_deck(elem, cx);
+            // **A FOLDER row is a container, and the grid it belongs to lists a DIRECTORY**
+            // (spec `bibliotecas-carpetas-pills` S2/S4): OK opens the folder it names, as the
+            // folder chain the listing is already inside plus this row's own key. It has no page
+            // to open and nothing to play, so a HOLD opens it too rather than a card menu whose
+            // every row (play, resume, mark watched, go to item) would address something absent.
+            if item.kind == crate::catalog_fetch::jf_row::KIND_FOLDER {
+                if let Some(target) = GridTarget::from_view(H::listing(cx)) {
+                    let mut path = H::listing(cx).folder().to_vec();
+                    path.push(item.rk.clone());
+                    self.pending.request_grid(GridTarget { query: self.query.unwrap_or(target.query), ..target },
+                        GridAction::Folder(path));
+                    self.grid_fade.reload();
+                    fx.invalidate(Provenance::Input);
+                }
+                return Handled::Yes;
+            }
             let req = if held {
                 LibraryReq::ItemMenu { sid: item.sid, rk: item.rk.clone(), from_deck }
             } else if from_deck {
@@ -698,15 +732,22 @@ impl LibraryScreen {
             return Handled::Yes;
         }
         let strip = crate::ui::dispatch::STRIP_BASE;
-        let req = match elem.checked_sub(strip) {
-            Some(0) => Some(LibraryReq::Tab(HomeTab::Home)),
-            Some(1) => Some(LibraryReq::Tab(HomeTab::Movies)),
-            Some(2) => Some(LibraryReq::Tab(HomeTab::Shows)),
-            Some(3) => Some(LibraryReq::Tab(HomeTab::Search)),
-            Some(4) => Some(LibraryReq::Account),
-            _ => None,
-        };
-        if let Some(req) = req { fx.push(Fx::App(AppFx::Library(req))); return Handled::Yes; }
+        // **The strip is decoded through the bar's own projection** (spec `bibliotecas-carpetas-pills`,
+        // S1/S5): one pill per favourite LIBRARY, so a press names the library it drew — two
+        // movie-shaped libraries share `SecKind::Movie` off the wire, and the type doors could only
+        // ever publish one of them.
+        let doors = crate::stores::browse::StripDoors::collect(H::directory(cx));
+        if let Some(offset) = elem.checked_sub(strip) {
+            let req = match doors.at(offset as usize) {
+                Some(crate::stores::browse::StripTab::Home) => Some(LibraryReq::Tab(HomeTab::Home)),
+                Some(crate::stores::browse::StripTab::Search) => Some(LibraryReq::Tab(HomeTab::Search)),
+                Some(crate::stores::browse::StripTab::Account) => Some(LibraryReq::Account),
+                Some(crate::stores::browse::StripTab::Library((sid, key))) =>
+                    Some(LibraryReq::Library { sid, key }),
+                None => return Handled::No,
+            };
+            if let Some(req) = req { fx.push(Fx::App(AppFx::Library(req))); return Handled::Yes; }
+        }
         if elem == RETRY && self.readout == Readout::Failed
             && super::plaintext_question::asks(self.plaintext.verdict())
         {
@@ -746,6 +787,7 @@ impl LibraryScreen {
             GridAction::Unwatched { desired } => crate::stores::browse::QueryEdit::Unwatched(desired),
             GridAction::Genre { id } => crate::stores::browse::QueryEdit::Genre(id),
             GridAction::LibraryType(kind) => crate::stores::browse::QueryEdit::LibraryType(kind),
+            GridAction::Folder(path) => crate::stores::browse::QueryEdit::Folder(path),
         }));
         if let Some(target) = selected {
             let query = query.filter(|(address, _)| *address == target).map(|(_, edit)| edit);
@@ -764,6 +806,38 @@ impl LibraryScreen {
                 self.initial = true;
                 self.page_fade.mount();
                 self.sync(cx);
+            }
+            // **A strip pill that named a LIBRARY** (spec S1/S5) — the same teleport the
+            // *Library · name ⌄* row performs, from either side of a page swap.
+            LibraryCmd::EnterLibrary(identity) => {
+                let directory = H::directory(cx);
+                let Some(index) = directory.sections().iter().position(|section|
+                    section.sid == Some(identity.sid) && section.key == identity.key) else {
+                    return Handled::No; // the library left the table under the press
+                };
+                // Already there (this is also the mount's own seed arriving twice): no fade, no
+                // second transaction — exactly the row's rule.
+                if Some(index) == self.pending.section().map(|section| section.index)
+                    .or(directory.current()) {
+                    return Handled::Yes;
+                }
+                let section = directory.sections()[index].clone();
+                self.save_cursor(cx, fx);
+                self.flush(fx);
+                self.wanted_kind = None;
+                self.kind = section.kind;
+                self.initial = true;
+                // **A fade-OUT with a commit, exactly as the *Library · name ⌄* row does it**: the
+                // pending section is applied at the floor (`flush`), not parked in the mount's
+                // no-commit hold, which would leave the page showing the library it started on.
+                self.page_fade.reload();
+                if let Some(epoch) = directory.epoch() {
+                    self.pending.request_section(SectionTarget {
+                        epoch, index, identity, kind: section.kind,
+                    });
+                }
+                self.sync(cx);
+                fx.invalidate(Provenance::Input);
             }
             LibraryCmd::FocusGrid { row, col } => {
                 if col >= self.layout.cols() { return Handled::No; }
@@ -868,13 +942,23 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
             }
         }
         match ev {
-            ScreenEvent::Mount | ScreenEvent::StoreChanged(..) => { self.sync(cx); }
+            // **A page that MOUNTED on a library the strip named applies it before it draws**
+            // (spec `bibliotecas-carpetas-pills`, S1/S5). `start_at` parks the section as a pending
+            // transaction and `Xfade::mount` is a fade-IN with NO commit to come — the floor
+            // `flush` otherwise waits for is a floor this fade never reaches — so without this the
+            // press would open the type's preferred library and never leave it. `sync` has just
+            // taken the epoch the transaction is filtered against.
+            ScreenEvent::Mount => {
+                self.sync(cx);
+                if self.initial && self.pending.section().is_some() { self.flush(fx); }
+            }
+            ScreenEvent::StoreChanged(..) => { self.sync(cx); }
             ScreenEvent::RestoreMemory(PageMemory::Library(memory)) => { self.restore(memory); self.sync(cx); }
             ScreenEvent::Enter(_) => { self.live = true; self.sync(cx); }
             ScreenEvent::Cover => { self.live = false; }
             ScreenEvent::Uncover => { self.live = true; self.sync(cx); }
             ScreenEvent::WillLeave(_) => { self.save_cursor(cx, fx); self.flush(fx); }
-            ScreenEvent::App(AppMsg::Library(command)) => return self.command(*command, cx, fx),
+            ScreenEvent::App(AppMsg::Library(command)) => return self.command(command.clone(), cx, fx),
             ScreenEvent::App(AppMsg::LibraryEdit { target, edit }) => {
                 use crate::stores::browse::QueryEdit;
                 if Some(target.epoch) != self.epoch { return Handled::No; }
@@ -886,6 +970,7 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                     QueryEdit::Unwatched(desired) => GridAction::Unwatched { desired: *desired },
                     QueryEdit::Genre(id) => GridAction::Genre { id: id.clone() },
                     QueryEdit::LibraryType(kind) => GridAction::LibraryType(*kind),
+                    QueryEdit::Folder(path) => GridAction::Folder(path.clone()),
                 };
                 if matches!(&action, GridAction::Unwatched { desired } if *desired == H::listing(cx).unwatched())
                     && self.pending.section().is_none() && self.address(cx) == Some(target)
@@ -1132,6 +1217,21 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                 if let InputKind::Key { key: Key::Back, edge: Edge::Down, .. } = input.kind {
                     let cancelled = self.page_fade.cancel() | self.grid_fade.cancel();
                     if cancelled { self.pending.cancel(); return Handled::Yes; }
+                    // **Inside a folder, BACK leaves the FOLDER** (spec `bibliotecas-carpetas-pills`
+                    // S4) — one level, from wherever the listing is, before it can mean "leave the
+                    // library": the directory is the level the reader descended into, and a grid
+                    // that scrolls is what the ordinary BACK rules already handle once the library's
+                    // own level is on screen.
+                    let path = H::listing(cx).folder();
+                    if !path.is_empty() {
+                        if let Some(target) = GridTarget::from_view(H::listing(cx)) {
+                            self.pending.request_grid(GridTarget { query: self.query.unwrap_or(target.query), ..target },
+                                GridAction::Folder(path[..path.len() - 1].to_vec()));
+                            self.grid_fade.reload();
+                            fx.invalidate(Provenance::Input);
+                        }
+                        return Handled::Yes;
+                    }
                     if cx.focus.current.is_some_and(|key| key.entry == self.entry && region_of_elem(key.elem) == Some(KeyRegion::Rail)) {
                         self.reseat(FocusTarget::ContainerGroup(self.pair.groups_config().detail), fx);
                         return Handled::Yes;
@@ -1139,7 +1239,7 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                     if self.scroll_target > 0.5 {
                         self.scroll_target = 0.0;
                         self.reseat(FocusTarget::ContainerGroup(self.first_group()), fx);
-                    } else { fx.push(Fx::App(AppFx::Library(LibraryReq::BackToHome { kind: self.kind }))); }
+                    } else { fx.push(Fx::App(AppFx::Library(LibraryReq::BackToHome))); }
                     return Handled::Yes;
                 }
             }

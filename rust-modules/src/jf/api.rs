@@ -181,6 +181,77 @@ fn sort_menu(jf_type: &str) -> Meta {
     Meta { types: vec![MetaType { active: 1, sort }] }
 }
 
+/// The item types a DIRECTORY listing holds: the folders under it and the playable files in it.
+///
+/// **`Photo`, `Audio` and `Book` are deliberately absent.** This client has no level below a grid
+/// for any of them, so listing one would put a card on screen that opens nothing — the dead end
+/// the type-pill rationale is about (`browse::SecKind`'s own doc). A library that holds only those
+/// lists its folders; its leaves are left to whatever builds that level.
+pub(crate) const DIRECTORY_ITEM_TYPES: &str =
+    "Folder,Movie,Series,Season,Episode,BoxSet,Video,MusicVideo";
+
+/// The GUID of the folder a listing pages, when the grid opened one: the `parentId` filter carries
+/// the folder's `ratingKey` — the only id a row has — which only this process can turn back into a
+/// GUID ([`ids::guid_of_key`], the table [`ids::intern`] minted the key in).
+fn listing_parent(filters: &[(String, String)]) -> Option<String> {
+    let (_, rk) = filters.iter().find(|(k, _)| k == "parentId")?;
+    ids::guid_of_key(rk)
+}
+
+/// **Whether a library page is a DIRECTORY listing** — the folders it holds and the files directly
+/// in them — rather than every item under it at every depth.
+///
+/// A flat, recursive listing is right for a library that holds ONE kind of leaf, and wrong for one
+/// whose items are not one kind: Jellyfin's mixed, Home Videos and Music Videos libraries, and any
+/// collection type this client has no listing type for at all (`convert::view_item_types`'s
+/// `None`). Those are the libraries whose recursive listing is a dump of every file under every
+/// folder — the owner's "te sueltan todos los archivos", with the folders that organised them
+/// gone. The official client opens them as folders-and-files too.
+///
+/// Three things are facts rather than guesses here:
+///
+/// * a `type=` filter is the Type menu asking for ONE kind, so it always keeps the flat listing;
+/// * a view `/UserViews` could not answer for (`view == None`) keeps the flat listing it has always
+///   had — a lost request must not reorganise a screen;
+/// * this is the same question `convert::section` answers as `LibrarySection::assorted` (the
+///   library's Type menu heads itself "All" rather than "Movies" exactly when this is true), and
+///   both read it off `convert::view_item_types`, so the section table and the listing cannot
+///   disagree about which libraries are the assorted ones.
+pub(crate) fn lists_as_directory(
+    filters: &[(String, String)],
+    view: Option<&BaseItemDto>,
+) -> bool {
+    if filters.iter().any(|(k, _)| k == "type") {
+        return false;
+    }
+    let Some(view) = view else { return false };
+    !matches!(convert::view_item_types(view), Some("Movie" | "Series"))
+}
+
+/// One `/Items` page of a DIRECTORY listing, under `parent` (a library's GUID, or a folder's).
+///
+/// `Recursive=false` is the whole point: it asks the server for the children of one directory, so
+/// folders come back as folders (`Folder`) instead of being flattened away, and `titleSort` keeps
+/// the answer in the order the grid lists it.
+fn directory_query(q: &SectionQuery, parent: &str) -> Q {
+    let (sort, order) = sort_by(if q.sort.is_empty() { "titleSort" } else { q.sort });
+    with_listing_filters(
+        Q::new("/Items")
+            .s("IncludeItemTypes", DIRECTORY_ITEM_TYPES)
+            .b("Recursive", false)
+            .s("ParentId", parent)
+            .s("SortBy", &sort)
+            .s("SortOrder", order)
+            .s("Fields", LIST_FIELDS)
+            .s("ImageTypeLimit", "1")
+            .s("EnableImageTypes", "Primary,Backdrop,Logo,Thumb")
+            .b("EnableTotalRecordCount", true)
+            .i("StartIndex", q.start)
+            .i("Limit", q.size),
+        q.filters,
+    )
+}
+
 pub struct Jf<'a> {
     c: &'a Client,
     /// The DeviceId basis for a sign-in, before the origin has a seat to hold it.
@@ -418,8 +489,33 @@ impl<'a> Jf<'a> {
     }
 
     /// One page of a library grid: `/Items` under the library, typed, sorted, filtered.
+    ///
+    /// Two listings, chosen by [`lists_as_directory`]: a library that holds ONE kind of leaf is
+    /// read recursively by that kind, and a library that does not is read as its DIRECTORY — the
+    /// folders in it plus the files directly in them. See [`directory_query`].
     pub fn section_page(&self, q: &SectionQuery) -> Option<JfPage> {
         let section_guid = ids::guid_of(q.section_key)?;
+        let (b, meta_type) = self.page_query(q, &section_guid);
+        let r = self.items(b)?;
+        Some(JfPage {
+            items: r.items,
+            total: r.total_record_count,
+            start: r.start_index,
+            meta: q.include_meta.then(|| sort_menu(meta_type)),
+        })
+    }
+
+    /// The `/Items` request behind one grid page, and the item type its sort menu describes.
+    fn page_query(&self, q: &SectionQuery, section_guid: &str) -> (Q, &'static str) {
+        // A folder the grid OPENED: the drill-in, which names the folder by its ratingKey because
+        // that is the only id a row carries.
+        if let Some(parent) = listing_parent(q.filters) {
+            return (directory_query(q, &parent), "Folder");
+        }
+        let view = self.view(section_guid);
+        if lists_as_directory(q.filters, view.as_ref()) {
+            return (directory_query(q, section_guid), "Folder");
+        }
         let jf_type = self.section_type(&section_guid, q.filters);
         let (sort, order) = sort_by(if q.sort.is_empty() {
             match jf_type { "Episode" => "showOrder", "Season" => "seasonOrder", _ => "titleSort" }
@@ -438,16 +534,9 @@ impl<'a> Jf<'a> {
             .i("StartIndex", q.start)
             .i("Limit", q.size);
         if jf_type != "BoxSet" {
-            b = b.s("ParentId", &section_guid);
+            b = b.s("ParentId", section_guid);
         }
-        let b = with_listing_filters(b, q.filters);
-        let r = self.items(b)?;
-        Some(JfPage {
-            items: r.items,
-            total: r.total_record_count,
-            start: r.start_index,
-            meta: q.include_meta.then(|| sort_menu(jf_type)),
-        })
+        (with_listing_filters(b, q.filters), jf_type)
     }
 
     pub fn section_directory(&self, section_key: i64, directory: &str, metadata_type: Option<i64>, filters: &[(String, String)]) -> Option<MediaContainer> {
@@ -473,10 +562,20 @@ impl<'a> Jf<'a> {
                 // One sorted read of every name, grouped by its first character — the server's own
                 // SortName order, which is what the grid scrolls through.
                 // Under the listing's own filters: these counts are the offsets a letter jumps to.
+                //
+                // **And under the listing's own SHAPE.** A letter is an offset INTO the grid, so a
+                // directory listing must count one directory: counted recursively, the rail would
+                // offer letters the grid does not hold and jump to offsets inside a different set
+                // entirely. The one exception is the Type menu's own flat listing
+                // (`metadata_type`), which counts what it lists as it always has.
+                let parent = listing_parent(filters).unwrap_or_else(|| section_guid.clone());
+                let directory = metadata_type.is_none()
+                    && (parent != section_guid
+                        || lists_as_directory(filters, self.view(&section_guid).as_ref()));
                 let r = self.items(with_listing_filters(Q::new("/Items")
-                    .s("ParentId", &section_guid)
-                    .s("IncludeItemTypes", jf_type)
-                    .b("Recursive", true)
+                    .s("ParentId", &parent)
+                    .s("IncludeItemTypes", if directory { DIRECTORY_ITEM_TYPES } else { jf_type })
+                    .b("Recursive", !directory)
                     .s("SortBy", "SortName")
                     .s("Fields", "SortName")
                     .b("EnableImages", false)
@@ -1074,6 +1173,76 @@ mod tests {
         assert_eq!(Q::new("/Items").s("searchTerm", "tom & jerry").s("ParentId", "").i("Limit", 5).build(),
             "/Items?searchTerm=tom%20%26%20jerry&Limit=5");
         assert_eq!(Q::new("/x?a=1").b("Recursive", true).build(), "/x?a=1&Recursive=true");
+    }
+
+    fn view(json: &str) -> BaseItemDto {
+        serde_json::from_str(json).expect("fixture parses")
+    }
+
+    /// **A library that holds ONE kind of leaf lists flat; one that does not lists its directory.**
+    /// The owner's "te sueltan todos los archivos": a Documentaries/mixed/Home Videos library was
+    /// asked `Recursive=true` by a type it does not hold, so every file under every folder came
+    /// back in one list with the folders that organised them gone.
+    #[test]
+    fn only_a_single_kind_library_is_listed_recursively() {
+        let collection = |collection_type: &str, kind: &str| {
+            format!(r#"{{"Id":"36edf81507b5c8eda566778b2a316c29","Name":"L","Type":"{kind}","CollectionType":"{collection_type}"}}"#)
+        };
+        for (json, directory) in [
+            (collection("movies", "CollectionFolder"), false),
+            (collection("tvshows", "CollectionFolder"), false),
+            (collection("homevideos", "CollectionFolder"), true),
+            (collection("musicvideos", "CollectionFolder"), true),
+            // A mixed library is a `CollectionFolder` with no `CollectionType` (issue #35).
+            (r#"{"Id":"36edf81507b5c8eda566778b2a316c29","Name":"L","Type":"CollectionFolder"}"#.into(), true),
+            // …and a collection type this client has no listing type for is a directory too.
+            (collection("photos", "CollectionFolder"), true),
+            (collection("music", "CollectionFolder"), true),
+        ] {
+            assert_eq!(lists_as_directory(&[], Some(&view(&json))), directory, "{json}");
+        }
+        assert!(!lists_as_directory(&[], None),
+            "a /UserViews answer we could not read must not reorganise the screen");
+        assert!(!lists_as_directory(&[("type".into(), "4".into())], Some(&view(&collection("homevideos", "CollectionFolder")))),
+            "the Type menu asked for ONE kind: that listing is flat, as it always was");
+    }
+
+    /// The directory page asks for the CHILDREN of one directory, and only for rows this client
+    /// can do something with: no `Photo`/`Audio`/`Book` leaves, which have no level below a grid.
+    #[test]
+    fn a_directory_page_asks_for_one_folder_and_names_the_paths_that_play() {
+        let q = SectionQuery { section_key: 7, sort: "", filters: &[], start: 60, size: 60, include_meta: false };
+        let path = directory_query(&q, "36edf81507b5c8eda566778b2a316c29").build();
+        let got = format!("/Items?{path}");
+        assert!(path.contains("Recursive=false"), "{got}");
+        assert!(path.contains("ParentId=36edf81507b5c8eda566778b2a316c29"), "{got}");
+        assert!(path.contains("IncludeItemTypes=Folder%2C"), "the folders themselves list: {got}");
+        for playable in ["Movie", "Series", "Season", "Episode", "Video", "MusicVideo", "BoxSet"] {
+            assert!(path.contains(playable), "{playable} must list: {got}");
+        }
+        for dead_end in ["Photo", "Audio", "Book"] {
+            assert!(!path.contains(dead_end), "{dead_end} opens nothing here: {got}");
+        }
+        assert!(path.contains("StartIndex=60") && path.contains("Limit=60"), "pages as asked: {got}");
+        // A folder the grid opened is named by its own ratingKey, resolved through the interned
+        // table the row was minted in — never sent to the server as a ratingKey.
+        let key = ids::rating_key("36edf81507b5c8eda566778b2a316c29");
+        assert_eq!(listing_parent(&[("parentId".into(), key)]).as_deref(),
+            Some("36edf81507b5c8eda566778b2a316c29"));
+        assert_eq!(listing_parent(&[]), None);
+    }
+
+    /// PRESERVE: the flat listing a Movies library has always had is byte-for-byte the request it
+    /// was — recursive, typed by the section, sorted, and parented on the library.
+    #[test]
+    fn a_movies_library_still_lists_every_item_under_it() {
+        let filters = [("type".to_string(), "1".to_string())];
+        let q = SectionQuery { section_key: 7, sort: "titleSort", filters: &filters, start: 0, size: 60, include_meta: false };
+        // The page request for an explicitly typed listing is the recursive one; `directory_query`
+        // is what it must NOT be.
+        assert!(!lists_as_directory(&filters, Some(&view(
+            r#"{"Id":"36edf81507b5c8eda566778b2a316c29","Name":"Films","Type":"CollectionFolder","CollectionType":"movies"}"#))));
+        assert!(!directory_query(&q, "7").build().contains("Recursive=true"));
     }
 
     #[test]

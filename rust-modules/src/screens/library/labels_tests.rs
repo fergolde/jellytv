@@ -90,6 +90,48 @@ fn episode_grid_art_and_focus_labels_use_the_landscape_card_contract() {
     assert!(matches!(super::parts::grid_art(&season), crate::ui::widgets::Art::Poster(Some(_))));
 }
 
+/// **A cell with no artwork wears its NAME, unfocused** — owner report (spec S3): "para ver el
+/// titulo me tengo que poner encima". It drew a loading skeleton and nothing else until it took
+/// focus, so a grid of poster-less items was a wall of grey rectangles.
+///
+/// Graded through the grid's own draw decision (`parts::draw_without_art`), which is the one the
+/// unfocused loop calls — not through a copy of it.
+#[test]
+fn a_cell_without_artwork_wears_its_name_without_focus() {
+    let style = Layout::new(false, &[], 40, true).style();
+    let rect = Rect::new(MARGIN_X, CONTENT_TOP, style.w, style.h);
+    let artless = PmsMovie { kind: 0, title: "Documentaries".into(), ..Default::default() };
+    let runs = crate::ui::draw_census::capture_runs(|| {
+        assert!(super::parts::draw_without_art(Painter::recording(), &artless, rect, 1.0, &style),
+            "a cell with no thumb and no still is the artless case");
+    });
+    let drawn: Vec<&str> = runs.iter().map(|run| run.text.as_str()).collect();
+    assert!(drawn.iter().any(|text| text.starts_with("Documentaries")),
+        "an artless cell must name itself unfocused, drew {drawn:?}");
+}
+
+/// …and a cell that HAS art draws nothing through that path: the rule is the absence of artwork,
+/// not a caption for every card in the grid.
+#[test]
+fn a_cell_with_a_poster_draws_no_name_over_its_art() {
+    let style = Layout::new(false, &[], 40, true).style();
+    let rect = Rect::new(MARGIN_X, CONTENT_TOP, style.w, style.h);
+    for item in [
+        PmsMovie { kind: 0, title: "Covered".into(),
+            thumb: "/library/metadata/9/thumb/1".into(), ..Default::default() },
+        // An episode's art is its still; a `thumb` is only its show's poster.
+        PmsMovie { kind: 3, title: "Pilot".into(), thumb: "/show/poster".into(),
+            still: "/episode/still".into(), ..Default::default() },
+    ] {
+        let runs = crate::ui::draw_census::capture_runs(|| {
+            assert!(!super::parts::draw_without_art(Painter::recording(), &item, rect, 1.0, &style),
+                "{} has art and takes the ordinary card", item.title);
+        });
+        assert!(runs.is_empty(), "a tile with art draws no name, drew {:?}",
+            runs.iter().map(|run| run.text.as_str()).collect::<Vec<_>>());
+    }
+}
+
 #[test]
 fn owned_library_overscan_probe_covers_every_legacy_edge() {
     let measure = FixtureMeasure;

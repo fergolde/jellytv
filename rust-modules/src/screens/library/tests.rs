@@ -1456,6 +1456,8 @@ mod lookahead_tests { include!("lookahead_tests.rs"); }
 
 mod grid_motion_tests { include!("grid_motion_tests.rs"); }
 
+mod drill_in_tests { include!("drill_in_tests.rs"); }
+
 #[test]
 fn incremental_republication_keeps_unchanged_library_row_storage() {
     let _guard = nj_base::testlock::serial();

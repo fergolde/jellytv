@@ -233,11 +233,18 @@ impl SearchScreen {
     }
 
     fn activate<H: SearchLike>(&mut self, elem: u32, held: bool, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
-        if let Some(tab) = elem.checked_sub(crate::ui::dispatch::STRIP_BASE) {
-            let request = match tab {
-                0 => SearchReq::Tab(HomeTab::Home), 1 => SearchReq::Tab(HomeTab::Movies),
-                2 => SearchReq::Tab(HomeTab::Shows), 3 => return Handled::Yes,
-                4 => SearchReq::Account, _ => return Handled::No,
+        if let Some(offset) = elem.checked_sub(crate::ui::dispatch::STRIP_BASE) {
+            // **The strip is decoded through the bar's own projection** (spec
+            // `bibliotecas-carpetas-pills`, S1/S5), so a LIBRARY pill is the library it drew and
+            // NOT a type: Search ENTERS that library (`SearchReq::Library` -> `bridge::nav_library`)
+            // rather than ignoring a press the reader aimed at a library.
+            let request = match H::strip(cx).at(offset as usize) {
+                Some(crate::stores::browse::StripTab::Home) => SearchReq::Tab(HomeTab::Home),
+                Some(crate::stores::browse::StripTab::Search) => return Handled::Yes,
+                Some(crate::stores::browse::StripTab::Account) => SearchReq::Account,
+                Some(crate::stores::browse::StripTab::Library((sid, key))) =>
+                    SearchReq::Library { sid, key },
+                None => return Handled::No,
             };
             self.keyboard(false, true, fx);
             fx.push(Fx::App(AppFx::Search(request)));
@@ -369,7 +376,16 @@ impl<H: SearchLike> Machine<H> for SearchScreen {
                     }
                     if *key == Key::Up && cx.focus.current == Some(self.key(FIELD)) {
                         self.keyboard(false, true, fx);
-                        self.reseat(FocusTarget::Elem(self.key(crate::ui::dispatch::STRIP_BASE + 3)), fx);
+                        // **Up from the field seats the bar, not offset `+3`** (spec
+                        // `bibliotecas-carpetas-pills`, S1/S5): the Search pill's offset depends on
+                        // how many libraries are on the strip. A host that publishes no doors
+                        // still reaches the bar — the group's own seat policy picks the pill.
+                        match H::strip(cx).of(crate::stores::browse::StripTab::Search) {
+                            Some(offset) => self.reseat(FocusTarget::Elem(
+                                self.key(crate::ui::dispatch::STRIP_BASE + offset as u32)), fx),
+                            None => self.reseat(
+                                FocusTarget::ContainerGroup(crate::ui::containers::tabs::STRIP), fx),
+                        }
                         return Handled::Yes;
                     }
                     if *key == Key::Back {

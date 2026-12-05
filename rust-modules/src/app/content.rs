@@ -685,6 +685,14 @@ fn home_requests(app: &mut App, now: u32) {
                     other => bridge::nav_tab(&mut app.pages, &mut app.bridge, other, None, Some(ret)),
                 }
             }
+            // **A pill names a LIBRARY** (spec `bibliotecas-carpetas-pills`, S1/S5): the same
+            // identity recheck a `Tab` press makes, then the library's own door. Two movie-shaped
+            // libraries (Documentaries, Home Videos, a mixed view) both read as `SecKind::Movie`
+            // off the wire, so nothing here may resolve a type instead.
+            HomeReq::Library { sid, key } => {
+                if !app.bridge.library_tab_available((sid, key)) { continue; }
+                bridge::nav_library(&mut app.pages, &mut app.bridge, (sid, key), Some(ret));
+            }
             HomeReq::Play { sid, rk, resume_ns } =>
                 activate_home_item(app, source, entry, sid, &rk, Some(resume_ns), ret, now),
             HomeReq::Detail { sid, rk } =>
@@ -745,6 +753,13 @@ fn search_requests(app: &mut App) {
                 if matches!(tab, HomeTab::Search) { continue }
                 bridge::nav_tab(&mut app.pages, &mut app.bridge, *tab,
                     Some(crate::app::chrome::Pill::Home), Some(ret));
+            }
+            // **Search ENTERS the library it pressed** (spec S1/S5) — the press is not ignored:
+            // the strip is the same control on all three bar-wearing pages, and a person aiming
+            // at Documentaries from Search means to browse Documentaries.
+            SearchReq::Library { sid, key } => {
+                if !app.bridge.library_tab_available((*sid, *key)) { continue; }
+                bridge::nav_library(&mut app.pages, &mut app.bridge, (*sid, *key), Some(ret));
             }
             SearchReq::Account => {
                 // The owned screen releases its keyboard before emitting this request. Do not
@@ -855,13 +870,21 @@ fn library_requests(app: &mut App, now: u32) {
                 app.pages.request(source, NavOp::Present(AppArg::LibraryMenu(LibraryMenuArg { host: instance, target, kind, anchor })));
             }
             LibraryReq::Account => chip_activate(&mut app.pages),
-            LibraryReq::BackToHome { kind } => {
-                bridge::nav_tab(&mut app.pages, &mut app.bridge, HomeTab::Home,
-                    Some(crate::app::chrome::Pill::Section(kind)), Some(ret));
+            LibraryReq::BackToHome => {
+                // The destination is Home; the pill the reader came from has no `HomeTab` to be
+                // seated by (`nav_tab`'s Home arm says why), so this restores the page, not a
+                // cursor on somebody else's library.
+                bridge::nav_tab(&mut app.pages, &mut app.bridge, HomeTab::Home, None, Some(ret));
             }
             LibraryReq::Tab(tab) => {
                 bridge::nav_tab(&mut app.pages, &mut app.bridge, tab,
                     Some(crate::app::chrome::Pill::Home), Some(ret));
+            }
+            // On the Library page itself this is the same teleport the *Library · name ⌄* row
+            // performs; from another page `nav_library` is the peer navigation.
+            LibraryReq::Library { sid, key } => {
+                if !app.bridge.library_tab_available((sid, key)) { continue; }
+                bridge::nav_library(&mut app.pages, &mut app.bridge, (sid, key), Some(ret));
             }
             LibraryReq::ItemMenu { sid, rk, from_deck } => {
                 let Some((item, opener)) = app.bridge.library_selection(&app.pages, entry, ret.focus) else { continue };
@@ -892,7 +915,7 @@ fn home_tab_available(
         HomeTab::Shows => Some(crate::stores::browse::SecKind::Show),
         _ => None,
     };
-    kind.is_none_or(|kind| directory.tab_of_kind(kind).is_some())
+    kind.is_none_or(|kind| directory.preferred(kind).is_some())
 }
 
 fn library_publication_command(

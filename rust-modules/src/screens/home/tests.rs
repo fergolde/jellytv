@@ -52,6 +52,34 @@ impl HomeLike for TestHost {
     fn hubs<'a>(cx: &Cx<'a, Self>) -> HubsView<'a> {
         cx.views
     }
+    /// The bar the APPLICATION publishes for these tests, in its real layout (spec
+    /// `bibliotecas-carpetas-pills`, S1/S5): `Home=+0`, `library i=+1+i` in favourite order,
+    /// `Search=+N+1`, chip `+N+2`. Two libraries — a Movies one and a TV Shows one — because a
+    /// press must name a LIBRARY and the two kinds are what the type doors used to answer with.
+    fn strip(_cx: &Cx<'_, Self>) -> crate::stores::browse::StripDoors {
+        strip_doors()
+    }
+}
+
+/// The two library identities every door in these tests names.
+fn libraries() -> (crate::catalog::ServerId, i64, i64) {
+    (crate::catalog::ServerId::from_raw(0), 1, 2)
+}
+
+fn strip_doors() -> crate::stores::browse::StripDoors {
+    use crate::stores::browse::{SecKind, StripTab};
+    let (sid, movies, shows) = libraries();
+    crate::stores::browse::StripDoors::from_doors(&[
+        (0, StripTab::Home, None),
+        (1, StripTab::Library((sid, movies)), Some(SecKind::Movie)),
+        (2, StripTab::Library((sid, shows)), Some(SecKind::Show)),
+        (3, StripTab::Search, None),
+    ])
+}
+
+/// A strip element's key: the projection's offset, in the shared namespace.
+fn strip_elem(offset: usize) -> u32 {
+    crate::ui::dispatch::STRIP_BASE + offset as u32
 }
 
 fn cx<'a>(view: HubsView<'a>, focus: Option<FocusKey<u32>>) -> Cx<'a, TestHost> {
@@ -107,30 +135,50 @@ fn has_home(out: &[Stamped<TestHost>], pred: impl Fn(&HomeReq) -> bool) -> bool 
     })
 }
 
+/// **Every door of the shared strip decodes to the destination it drew** — spec
+/// `bibliotecas-carpetas-pills`, S1/S5. A LIBRARY pill is the library it names (`HomeReq::Library`),
+/// never a content type: two movie-shaped libraries share `SecKind::Movie` off the wire, which is
+/// exactly the press the type doors could not express.
 #[test]
 fn every_tab_pill_round_trips_through_the_focus_packing() {
+    let state = crate::catalog_fetch::PmsState::default();
+    let snapshot = crate::catalog_fetch::hubs_snapshot(&state);
+    let context = cx(snapshot.view(), None);
+    let (sid, movies, shows) = libraries();
     let cases = [
-        (STRIP_HOME_ELEM, HomeReq::Tab(HomeTab::Home)),
-        (STRIP_MOVIES_ELEM, HomeReq::Tab(HomeTab::Movies)),
-        (STRIP_SHOWS_ELEM, HomeReq::Tab(HomeTab::Shows)),
-        (STRIP_SEARCH_ELEM, HomeReq::Tab(HomeTab::Search)),
-        (STRIP_ACCOUNT_ELEM, HomeReq::Account),
+        (strip_elem(0), HomeReq::Tab(HomeTab::Home)),
+        (strip_elem(1), HomeReq::Library { sid, key: movies }),
+        (strip_elem(2), HomeReq::Library { sid, key: shows }),
+        (strip_elem(3), HomeReq::Tab(HomeTab::Search)),
+        (strip_elem(4), HomeReq::Account),
     ];
     for (elem, want) in cases {
-        assert_eq!(HomeScreen::request_for_strip(elem), Some(want));
+        assert_eq!(HomeScreen::request_for_strip(elem, &context), Some(want));
     }
-    assert_eq!(HomeScreen::request_for_strip(STRIP_ACCOUNT_ELEM + 1), None);
+    assert_eq!(HomeScreen::request_for_strip(strip_elem(5), &context), None,
+        "nothing past the chip is a door");
     for page_key in [HERO_PLAY_ELEM, HERO_INFO_ELEM, FIRST_ITEM_ELEM] {
-        assert_eq!(HomeScreen::request_for_strip(page_key), None);
+        assert_eq!(HomeScreen::request_for_strip(page_key, &context), None);
     }
 }
 
+/// **The strip is renumbered by the favourite set, not by a constant** — the layout every press
+/// decoder shares: `Home=+0`, `library i=+1+i`, `Search=+N+1`, chip `+N+2`.
 #[test]
 fn top_band_focus_walks_to_the_last_section_whatever_the_count() {
-    assert_eq!(STRIP_MOVIES_ELEM - STRIP_HOME_ELEM, 1);
-    assert_eq!(STRIP_SHOWS_ELEM - STRIP_HOME_ELEM, 2);
-    assert_eq!(STRIP_SEARCH_ELEM - STRIP_HOME_ELEM, 3);
-    assert_eq!(STRIP_ACCOUNT_ELEM - STRIP_HOME_ELEM, 4);
+    use crate::stores::browse::StripTab;
+    let strip = strip_doors();
+    assert_eq!(strip.of(StripTab::Home), Some(0));
+    assert_eq!(strip.of(StripTab::Search), Some(3), "Search=+N+1 for N=2 libraries");
+    assert_eq!(strip.chip(), 4, "chip=+N+2");
+    assert_eq!(strip.at(4), Some(StripTab::Account));
+    assert_eq!(strip.at(5), None);
+    let (sid, movies, shows) = libraries();
+    assert_eq!(strip.of(StripTab::Library((sid, shows))), Some(2));
+    assert_eq!(strip.of_kind(crate::browse::SecKind::Movie), Some(1),
+        "the type door seats the pill of the library that type opens");
+    assert_eq!(strip.of_kind(crate::browse::SecKind::Show), Some(2));
+    assert_eq!(strip.of(StripTab::Library((sid, movies))), Some(1));
 }
 
 #[test]
@@ -209,11 +257,15 @@ fn the_top_band_reports_the_chip_and_the_pills_as_one_answer() {
 
 #[test]
 fn the_top_band_walks_permanent_pills_not_the_section_table() {
-    assert_ne!(STRIP_HOME_ELEM, STRIP_MOVIES_ELEM);
-    assert_ne!(STRIP_MOVIES_ELEM, STRIP_SHOWS_ELEM);
-    assert_ne!(STRIP_SHOWS_ELEM, STRIP_SEARCH_ELEM);
+    let state = crate::catalog_fetch::PmsState::default();
+    let snapshot = crate::catalog_fetch::hubs_snapshot(&state);
+    let context = cx(snapshot.view(), None);
+    for offset in 0..=4 {
+        assert!(HomeScreen::request_for_strip(strip_elem(offset), &context).is_some(),
+            "offset {offset} is a published door whatever the page beside it lists");
+    }
     assert!(matches!(
-        HomeScreen::request_for_strip(STRIP_SEARCH_ELEM),
+        HomeScreen::request_for_strip(strip_elem(3), &context),
         Some(HomeReq::Tab(HomeTab::Search))
     ));
 }
@@ -488,9 +540,10 @@ fn the_status_screen_takes_ok_but_never_the_top_band() {
         &stamped.fx,
         Fx::App(AppFx::Store(StoreId::Hubs, StoreCmd::Hubs(HubsCmd::Retry)))
     )));
-    for elem in [STRIP_HOME_ELEM, STRIP_MOVIES_ELEM, STRIP_SHOWS_ELEM, STRIP_SEARCH_ELEM, STRIP_ACCOUNT_ELEM] {
+    for elem in [strip_elem(0), strip_elem(1), strip_elem(2), strip_elem(3), strip_elem(4)] {
         let (_, out, _) = step(&mut s, snapshot.view(), None, &ScreenEvent::Activate(elem));
-        let expected = HomeScreen::request_for_strip(elem).unwrap();
+        let context = cx(snapshot.view(), None);
+        let expected = HomeScreen::request_for_strip(elem, &context).unwrap();
         assert!(has_home(&out, |r| *r == expected));
         assert!(!out.iter().any(|s| matches!(&s.fx,
             Fx::App(AppFx::Store(StoreId::Hubs, StoreCmd::Hubs(HubsCmd::Retry))))));
@@ -1910,11 +1963,13 @@ fn addressed_focus_commands_reseat_only_through_enter_fresh() {
         Some(FocusTarget::ContainerGroup(HERO_GROUP))
     ));
 
+    // `Home` and `Search` are fixed doors; `Movies`/`Shows` are the type doors and seat the pill
+    // of the library that type opens — the same offsets the strip published above.
     for (tab, elem) in [
-        (HomeTab::Home, STRIP_HOME_ELEM),
-        (HomeTab::Movies, STRIP_MOVIES_ELEM),
-        (HomeTab::Shows, STRIP_SHOWS_ELEM),
-        (HomeTab::Search, STRIP_SEARCH_ELEM),
+        (HomeTab::Home, strip_elem(0)),
+        (HomeTab::Movies, strip_elem(1)),
+        (HomeTab::Shows, strip_elem(2)),
+        (HomeTab::Search, strip_elem(3)),
     ] {
         let (_, strip, _) = step(
             &mut s,
@@ -1997,7 +2052,7 @@ fn first_catalog_landing_reseats_the_default_cta_unless_the_strip_was_chosen() {
     let mut automatic = screen(empty.view());
     let fallback = FocusKey {
         entry: automatic.entry,
-        elem: STRIP_ACCOUNT_ELEM,
+        elem: strip_elem(4),
     };
 
     crate::catalog_fetch::seed_for_test(&mut state, &adapter, 1, crate::catalog_fetch::HubState::Ready);
