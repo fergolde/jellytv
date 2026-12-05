@@ -124,6 +124,25 @@ pub struct PmsMovie {
     /// A collection's member count (`childCount`) — its tile's caption, "12 items". 0 on every
     /// other kind, where the listing's count fields mean leaves rather than members.
     pub(crate) child_count: i64,
+    /// How many of a FOLDER's files are still unwatched (`UserData.UnplayedItemCount`, Jellyfin's
+    /// own count of the leaves inside a container) — the one fact a grid can state about a
+    /// directory it has not opened, and what its focus caption draws ("9 items · Unwatched").
+    ///
+    /// **0 on every other kind, [`child_count`](Self::child_count)'s twin.** A count of "leaves
+    /// still to watch" describes a CONTAINER; a film is one leaf and already says so in
+    /// `unwatched`/`watched`, and a collection has no watch state at all. A folder the server sent
+    /// no count for also reads 0, which is the honest answer: the indicator appears only on a
+    /// count the server actually sent.
+    ///
+    /// `default` + `skip_serializing_if`: committed detail-reply fixtures predate the field
+    /// (same rationale as `metadata.rs`' wire-compat fields), so an old reply without the key
+    /// still round-trips instead of tripping the replay gate's noncanonical refusal.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) unplayed_count: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 impl PmsMovie {

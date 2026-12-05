@@ -346,7 +346,28 @@ pub(crate) enum LibraryReq {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LibraryMenuKind { Sort, Filter, Genre, Sources, Type }
+pub(crate) enum LibraryMenuKind {
+    Sort,
+    Filter,
+    Genre,
+    /// **No route in the app constructs this menu any more** — spec `bibliotecas-carpetas-pills`
+    /// C1, "quitar el submenu de fuentes donde aparezca, ya tenemos el menu superior con todas las
+    /// librerias": the strip above every page names each library, so nothing opens a second list
+    /// of the same libraries, and `screens::library`'s pill row no longer grows the `+N` overflow
+    /// control that did.
+    ///
+    /// The VARIANT stays, and not out of politeness: the canonical argument hash encodes it, and
+    /// `screens::library::menu`'s `Sources` arm is total over the kind and still owns the one
+    /// control that is not a library list — re-checking the shares' reachability. That control is
+    /// now itself unreachable from the UI, and stays anyway: `BrowseCmd::RecheckShares` has no
+    /// other invoker (`browse::BrowseState::recheck_shares` clears every source's retry cooldown),
+    /// so removing its only route is a data-layer decision this change does not own.
+    /// `#[allow(dead_code)]` is scoped to the variant and covers exactly the one thing that is
+    /// gone: a production CONSTRUCTOR. Only `menu_contract_tests` still builds one.
+    #[allow(dead_code)]
+    Sources,
+    Type,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LibraryMenuArg {

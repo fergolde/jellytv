@@ -255,26 +255,44 @@ fn shows_requested_before_discovery_stays_loading_and_never_fetches_the_foreign_
     assert!((0..12).all(|i| fixture.listing.view().item(i).unwrap().kind == 1));
 }
 
+/// **C1** (`bibliotecas-carpetas-pills`, *Correcciones*): the library screen's own row of library
+/// pills carries no overflow control, and so no way into a second list of the same libraries —
+/// the strip above every page already names each one (S1/S5), and the `+N` pill's Sources menu
+/// was that second list (L1/L7).
 #[test]
-fn an_external_sources_selection_reseats_the_library_row_once_not_on_metadata_refresh() {
+fn the_library_row_offers_no_overflow_control_into_a_sources_menu() {
+    let _guard = nj_base::testlock::serial();
+    let fixture = Fixture::new(12, 12, 0);
+    let mut page = fixture.screen();
+    page.initial = false;
+    let mut engine = FocusEngine::new();
+    let pills = page.libraries.clone();
+    assert!(pills.len() < 12, "the fixture must overflow, or this grades nothing");
+    assert!(
+        pills.iter().all(|(_, section)| *section < 12),
+        "every pill names a directory section, never an overflow control: {pills:?}"
+    );
+    for (elem, section) in &pills {
+        engine.set(OWNER, page.key(*elem), Some(LIBRARY_GROUP), By::Restore);
+        let effects = fixture.step(&mut page, &mut engine, ScreenEvent::Activate(*elem));
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, AppFx::Library(LibraryReq::Menu { .. }))),
+            "the pill for section {section} opened a menu"
+        );
+    }
+}
+
+/// A section selection that arrives from OUTSIDE the row (`AppMsg::LibrarySelect`) seats the row
+/// on it once, and a same-selection metadata refresh does not leash the cursor.
+#[test]
+fn an_external_selection_reseats_the_library_row_once_not_on_metadata_refresh() {
     let _guard = nj_base::testlock::serial();
     let mut fixture = Fixture::new(12, 12, 0);
     let mut page = fixture.screen();
     page.initial = false;
     let mut engine = FocusEngine::new();
-    assert!(
-        page.libraries.iter().any(|(elem, _)| *elem == MORE),
-        "the fixture must have actual overflow"
-    );
-    engine.set(OWNER, page.key(MORE), Some(LIBRARY_GROUP), By::Restore);
-    let effects = fixture.step(&mut page, &mut engine, ScreenEvent::Activate(MORE));
-    assert!(effects.iter().any(|effect| matches!(
-        effect,
-        AppFx::Library(LibraryReq::Menu {
-            kind: crate::screens::registry::LibraryMenuKind::Sources,
-            ..
-        })
-    )));
     let target = SectionAddress {
         epoch: fixture.epoch,
         sid: crate::catalog::ServerId::UNSET,
@@ -322,9 +340,13 @@ fn an_external_sources_selection_reseats_the_library_row_once_not_on_metadata_re
     assert_eq!(
         engine.current(OWNER),
         Some(wanted),
-        "the row must seat the library selected in Sources"
+        "the row must seat the library an external selection named"
     );
-    engine.set(OWNER, page.key(MORE), Some(LIBRARY_GROUP), By::Dir);
+    // A pill that is NOT the selected library: a refresh of the same section must leave the
+    // reader's cursor on the pill they moved it to.
+    let elsewhere = page.key(page.libraries[0].0);
+    assert!(page.libraries[0].1 != 2, "the fixture must offer a pill off the selection");
+    engine.set(OWNER, elsewhere, Some(LIBRARY_GROUP), By::Dir);
     fixture.publish(2, 24);
     fixture.step(
         &mut page,
@@ -341,8 +363,116 @@ fn an_external_sources_selection_reseats_the_library_row_once_not_on_metadata_re
     );
     assert_eq!(
         engine.current(OWNER),
-        Some(page.key(MORE)),
+        Some(elsewhere),
         "same-selection refresh must not leash the cursor"
+    );
+}
+
+/// The RED key, in the raw pair a webOS `SDL_KeyboardEvent` carries: `sym` 0 and the wcode the
+/// dev set measured (`docs/remote-keys.md` §9).
+fn red_press() -> ScreenEvent<TestHost> {
+    ScreenEvent::Input(nj_machine::machine::InputEvent {
+        at: Tick::default(),
+        source: nj_machine::machine::Source::Script,
+        kind: InputKind::Key {
+            key: Key::Other,
+            sym: 0,
+            wcode: 486,
+            edge: Edge::Down,
+            at_edge: false,
+        },
+    })
+}
+
+/// **C3** (`bibliotecas-carpetas-pills`, *Correcciones*): RED on the focused item shows everything
+/// about it — the detail page, where the file's whole name reads instead of the cell's elided line.
+#[test]
+fn the_red_button_opens_the_focused_items_information() {
+    let _guard = nj_base::testlock::serial();
+    let fixture = Fixture::new(1, 12, 0);
+    let mut page = fixture.screen();
+    let elem = page.pair.detail.elem_at(1).expect("the second grid card");
+    let mut engine = FocusEngine::new();
+    engine.set(
+        OWNER,
+        page.key(elem),
+        Some(page.pair.groups_config().detail),
+        By::Restore,
+    );
+    let effects = fixture.step(&mut page, &mut engine, red_press());
+    assert!(
+        effects.iter().any(|effect| matches!(effect,
+            AppFx::Content(crate::screens::registry::ContentReq::Push(
+                crate::screens::registry::ContentArg::Detail { rk, .. })) if rk == "2")),
+        "RED must open the focused card's own information"
+    );
+    assert!(
+        !effects.iter().any(|effect| matches!(effect, AppFx::Library(LibraryReq::Play { .. }))),
+        "RED describes the item; it never starts it"
+    );
+}
+
+/// PRESERVE: OK on the same card is still the plain activation — the detail — and RED is not
+/// claimed where no item is focused (a chip or a pill), so the press reaches the global ladder.
+#[test]
+fn the_red_button_claims_only_an_item() {
+    let _guard = nj_base::testlock::serial();
+    let fixture = Fixture::new(1, 12, 0);
+    let mut page = fixture.screen();
+    let mut engine = FocusEngine::new();
+    engine.set(OWNER, page.key(SORT), Some(page.toolbar), By::Restore);
+    let effects = fixture.step(&mut page, &mut engine, red_press());
+    assert!(
+        !effects.iter().any(|effect| matches!(effect, AppFx::Content(_) | AppFx::Library(_))),
+        "a chip owns no item, so RED is nobody's here"
+    );
+    let elem = page.pair.detail.elem_at(0).expect("the first grid card");
+    engine.set(
+        OWNER,
+        page.key(elem),
+        Some(page.pair.groups_config().detail),
+        By::Restore,
+    );
+    let effects = fixture.step(&mut page, &mut engine, ScreenEvent::Activate(elem));
+    assert!(
+        effects.iter().any(|effect| matches!(effect,
+            AppFx::Library(LibraryReq::Detail { rk, .. }) if rk == "1")),
+        "OK still opens the item's page"
+    );
+}
+
+/// A FOLDER is a container with no page of its own: RED over one opens nothing (its OK descends
+/// into it), so the press never names an item that has no information to show.
+#[test]
+fn the_red_button_opens_nothing_over_a_folder() {
+    let _guard = nj_base::testlock::serial();
+    let mut fixture = Fixture::new(1, 1, 0);
+    let sid = crate::catalog::ServerId::UNSET;
+    fixture.listing = crate::browse::view::ListingSnapshot::fixture(
+        sid,
+        vec![Some(crate::catalog_fetch::PmsMovie {
+            sid,
+            kind: crate::catalog_fetch::jf_row::KIND_FOLDER,
+            rk: "folder-1".into(),
+            title: "Documentaries".into(),
+            child_count: 4,
+            ..Default::default()
+        })],
+        Vec::new(),
+    );
+    let mut page = fixture.screen();
+    let elem = page.pair.detail.elem_at(0).expect("the folder card");
+    let mut engine = FocusEngine::new();
+    engine.set(
+        OWNER,
+        page.key(elem),
+        Some(page.pair.groups_config().detail),
+        By::Restore,
+    );
+    let effects = fixture.step(&mut page, &mut engine, red_press());
+    assert!(
+        !effects.iter().any(|effect| matches!(effect, AppFx::Content(_))),
+        "a folder has no page to open"
     );
 }
 

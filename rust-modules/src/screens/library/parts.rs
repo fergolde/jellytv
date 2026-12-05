@@ -74,7 +74,13 @@ pub(super) fn draw_without_art(p: crate::ui::Painter, item: &crate::catalog_fetc
     let rad = style.tile_radius(rect, scale);
     // `rest` is the UNSCALED rect, `rect` the one to draw at — `collection_tile` fits the name
     // from the resting width so a focus pop moves the block instead of re-wrapping it.
-    crate::ui::collection_tile::draw(p, rect.scaled(1.0 / scale), rect, rad, &item.title);
+    // A folder with unwatched files also wears its count on the tile: the grid's unfocused band
+    // is 40px and fits no caption, so without this the indicator would only exist under focus.
+    let sub = (item.kind == crate::catalog_fetch::jf_row::KIND_FOLDER)
+        .then(|| crate::ui::card_row::folder_count_text(item.unplayed_count))
+        .flatten();
+    crate::ui::collection_tile::draw_counted(
+        p, rect.scaled(1.0 / scale), rect, rad, &item.title, sub.as_deref());
     if item.watched && item.resume_frac().is_none() {
         crate::ui::widgets::watched_mark(p, rect, rad);
     }

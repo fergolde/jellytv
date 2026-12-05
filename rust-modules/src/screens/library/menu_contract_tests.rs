@@ -15,7 +15,7 @@ fn anchor_bits(rect: Rect) -> [u32; 3] {
     [rect.x.to_bits(), rect.y.to_bits(), rect.w.to_bits()]
 }
 
-fn source_cx<'a>(
+fn menu_cx<'a>(
     listing: &'a crate::stores::browse::ListingSnapshot,
     directory: &'a crate::stores::browse::DirectorySnapshot,
     hubs: &'a crate::stores::browse::HubsSnapshot,
@@ -54,7 +54,7 @@ fn menu_anchor_is_frozen_and_a_new_open_uses_the_new_anchor() {
     let mut old = LibraryMenu::new(EntryId(7), menu_arg(LibraryMenuKind::Sources, old_anchor));
     let mut output = Vec::new();
     let mut present = nj_machine::present::Present::new();
-    let cx_first = source_cx(&listing, &first, &hubs, &measure, Tick { ms: 1, dt_us: 16_000 });
+    let cx_first = menu_cx(&listing, &first, &hubs, &measure, Tick { ms: 1, dt_us: 16_000 });
     old.step(
         &ScreenEvent::Tick(Tick { ms: 1, dt_us: 16_000 }),
         &cx_first,
@@ -72,7 +72,7 @@ fn menu_anchor_is_frozen_and_a_new_open_uses_the_new_anchor() {
     }
     let mut changed = crate::stores::browse::DirectorySnapshot::default();
     stores.capture_browse(&mut changed);
-    let cx_changed = source_cx(&listing, &changed, &hubs, &measure, Tick { ms: 2, dt_us: 16_000 });
+    let cx_changed = menu_cx(&listing, &changed, &hubs, &measure, Tick { ms: 2, dt_us: 16_000 });
     old.step(
         &ScreenEvent::Tick(Tick { ms: 2, dt_us: 16_000 }),
         &cx_changed,
@@ -94,8 +94,10 @@ fn menu_anchor_is_frozen_and_a_new_open_uses_the_new_anchor() {
     assert_eq!(fresh_groups[0].extent.x, 760.0);
 }
 
+/// **A menu's rows keep their identity by ROW, not by index** — a sort and a filter row both
+/// answer at the key their identity owns, and a press on one commits exactly that action.
 #[test]
-fn menu_side_actions_keep_source_sort_and_filter_row_identity() {
+fn menu_side_actions_keep_sort_and_filter_row_identity() {
     let _guard = nj_base::testlock::serial();
     let mut sort = LibraryMenu::new(EntryId(7), menu_arg(LibraryMenuKind::Sort, [0; 4]));
     let sorts = vec![
@@ -107,18 +109,12 @@ fn menu_side_actions_keep_source_sort_and_filter_row_identity() {
     let mut filter = LibraryMenu::new(EntryId(7), menu_arg(LibraryMenuKind::Filter, [0; 4]));
     filter.apply_draft(filter_draft(false, None, true));
     let filter_key = filter.form.key_at(0).unwrap().0;
-    let (groups, sections) = source_sections();
-    let mut sources = LibraryMenu::new(EntryId(7), menu_arg(LibraryMenuKind::Sources, [0; 4]));
-    sources.apply_draft(source_draft(11, 0, &groups, &sections));
-    let source_key = sources.form.key_at(1).unwrap().0;
 
     with_cx(|cx| {
         assert!(matches!(sort.form.index_of_key(RowKey(sort_key)).and_then(|i| sort.form.binding_at(i)).map(|b| &b.action), Some(Action::Edit(QueryEdit::Sort { key, desc: true })) if key == "addedAt"));
         assert!(matches!(filter.form.index_of_key(RowKey(filter_key)).and_then(|i| filter.form.binding_at(i)).map(|b| &b.action), Some(Action::Edit(QueryEdit::Unwatched(true)))));
-        assert!(matches!(sources.form.index_of_key(RowKey(source_key)).and_then(|i| sources.form.binding_at(i)).map(|b| &b.action), Some(Action::Select(SectionAddress { sid, section: 7, .. })) if sid == &ServerId::from_raw(2)));
         assert!(<LibraryMenu as Focusable<HostFixture>>::place(&sort, &sort_key, cx, At::Drawn).is_some());
         assert!(<LibraryMenu as Focusable<HostFixture>>::place(&filter, &filter_key, cx, At::Drawn).is_some());
-        assert!(<LibraryMenu as Focusable<HostFixture>>::place(&sources, &source_key, cx, At::Drawn).is_some());
 
         let mut output = Vec::new();
         let mut present = nj_machine::present::Present::new();
@@ -153,85 +149,32 @@ fn menu_side_actions_keep_source_sort_and_filter_row_identity() {
         assert!(!output
             .iter()
             .any(|effect| matches!(effect.fx, Fx::Nav(NavOp::Dismiss(_)))));
-
-        output.clear();
-        sources.step(
-            &ScreenEvent::Activate(source_key),
-            cx,
-            &mut Effects::new(&mut output, MachineId::Instance(nj_machine::machine::InstanceId(7)), &mut present),
-        );
-        assert!(output.iter().any(|effect| matches!(
-            &effect.fx,
-            Fx::Deliver(_, Delivery::Screen(ScreenEvent::App(AppMsg::LibrarySelect(
-                SectionAddress { sid, section: 7, .. }
-            )))) if sid == &ServerId::from_raw(2)
-        )));
-        assert!(output.iter().any(|effect| matches!(
-            &effect.fx,
-            Fx::Nav(NavOp::Dismiss(EntryId(7)))
-        )));
     });
 }
 
+/// **An open menu builds once per real change and settles on an identical frame.** A library that
+/// switches to assorted changes what the TYPE menu names; the same inputs twice do not rebuild it
+/// again, and the row the reader was on keeps its key across the rebuild.
 #[test]
-fn sources_menu_left_is_an_engine_edge_not_an_editor_transition() {
-    use crate::ui::focus::{FocusEngine, Outcome};
-
+fn an_open_menu_rebuilds_on_change_and_settles_on_an_identical_frame() {
     let _guard = nj_base::testlock::serial();
-    let (groups, sections) = source_sections();
-    let mut menu = LibraryMenu::new(EntryId(7), menu_arg(LibraryMenuKind::Sources, [0; 4]));
-    menu.apply_draft(source_draft(11, 0, &groups, &sections));
-    let owner = InputOwner::Entry(EntryId(7));
-    with_cx(|cx| {
-        let mut engine = FocusEngine::new();
-        engine.enter(owner, &menu, crate::ui::screen::FocusTarget::ContainerGroup(GroupId(0)), None, cx);
-        let before = engine.current(owner).expect("source menu seats its first row");
-        assert!(matches!(engine.move_dir(owner, &menu, &[], Dir::Left, cx), Outcome::Nothing));
-        assert_eq!(engine.current(owner), Some(before));
-
-        let mut output = Vec::new();
-        let mut present = nj_machine::present::Present::new();
-        assert_eq!(
-            menu.step(
-                &ScreenEvent::Input(nj_machine::machine::InputEvent {
-                    at: Tick::default(),
-                    source: nj_machine::machine::Source::Script,
-                    kind: InputKind::Key {
-                        key: Key::Left,
-                        sym: 0,
-                        wcode: 0,
-                        edge: Edge::Down,
-                        at_edge: false,
-                    },
-                }),
-                cx,
-                &mut Effects::new(&mut output, MachineId::Instance(nj_machine::machine::InstanceId(7)), &mut present),
-            ),
-            Handled::No
-        );
-        assert_eq!(menu.kind, LibraryMenuKind::Sources, "LEFT cannot enter an editor");
-        assert!(output.is_empty(), "LEFT emits no source/editor action");
-    });
-}
-
-#[test]
-fn open_sources_refreshes_metadata_once_then_settles() {
-    let _guard = nj_base::testlock::serial();
-    let session = crate::catalog::session::TempSession::new("menu-refresh-contract");
-    session.watching("u-menu-refresh-contract");
-    let stores = crate::stores::Stores::default();
-    stores.browse.borrow_mut().seed_two_source_table_for_test();
-    stores.browse_run(crate::stores::browse::BrowseCmd::SetCur(0));
+    let sid = ServerId::from_raw(1);
+    let section = |assorted: bool| crate::browse::view::SectionView {
+        sid: Some(sid),
+        key: 7,
+        kind: SecKind::Movie,
+        row: crate::browse::SrcRow { section: 0, title: "Movies".into(), pinned: true,
+            current: true, assorted, ..Default::default() },
+    };
+    let listing = crate::browse::view::ListingSnapshot::fixture(sid, Vec::new(), Vec::new())
+        .with_section(11, 7);
+    let first = crate::stores::browse::DirectorySnapshot::fixture(11, 0, vec![section(false)]);
+    let hubs = crate::stores::browse::HubsSnapshot::empty_for_test();
     let measure = FixtureMeasure;
-    let mut first = crate::stores::browse::DirectorySnapshot::default();
-    let publication = stores.capture_browse(&mut first);
-    let listing = publication.listing;
-    let hubs = publication.section_hubs;
-    let mut menu = LibraryMenu::new(EntryId(7), menu_arg(LibraryMenuKind::Sources, [0; 4]));
-    assert_eq!(first.view().current(), Some(0), "the added Movie row must affect the menu's current kind");
+    let mut menu = LibraryMenu::new(EntryId(7), menu_arg(LibraryMenuKind::Type, [0; 4]));
     let mut output = Vec::new();
     let mut present = nj_machine::present::Present::new();
-    let mut effects = |menu: &mut LibraryMenu, cx: &Cx<'_, HostFixture>| {
+    let mut tick = |menu: &mut LibraryMenu, cx: &Cx<'_, HostFixture>| {
         menu.step(
             &ScreenEvent::Tick(Tick { ms: 1, dt_us: 16_000 }),
             cx,
@@ -239,33 +182,24 @@ fn open_sources_refreshes_metadata_once_then_settles() {
         );
     };
 
-    let cx_first = source_cx(&listing, &first, &hubs, &measure, Tick { ms: 1, dt_us: 16_000 });
-    effects(&mut menu, &cx_first);
+    let cx_first = menu_cx(&listing, &first, &hubs, &measure, Tick { ms: 1, dt_us: 16_000 });
+    tick(&mut menu, &cx_first);
     let first_key = menu.form.key_at(0).unwrap().0;
     let first_stamp = menu.stamp.clone();
     assert_eq!(menu.draft_rebuilds, 1);
-    effects(&mut menu, &cx_first);
+    tick(&mut menu, &cx_first);
     assert_eq!(menu.stamp, first_stamp);
-    assert_eq!(menu.form.key_at(0).unwrap().0, first_key, "an unchanged open source menu settles");
-    let first_selection = menu.form.table.sel;
+    assert_eq!(menu.form.key_at(0).unwrap().0, first_key, "an unchanged open menu settles");
     assert_eq!(menu.draft_rebuilds, 1);
 
-    {
-        let mut browse = stores.browse.borrow_mut();
-        browse.append_section_for_test(1, 3, "New Films", SecKind::Movie);
-        browse.set_pinned_for_test(4, true);
-    }
-    let mut changed = crate::stores::browse::DirectorySnapshot::default();
-    stores.capture_browse(&mut changed);
-    let cx_changed = source_cx(&listing, &changed, &hubs, &measure, Tick { ms: 2, dt_us: 16_000 });
-    effects(&mut menu, &cx_changed);
-    assert_ne!(menu.stamp, first_stamp, "source metadata refresh rebuilds the open menu");
-    assert_eq!(menu.form.key_at(0).unwrap().0, first_key, "refresh preserves the row identity");
+    let changed = crate::stores::browse::DirectorySnapshot::fixture(11, 0, vec![section(true)]);
+    let cx_changed = menu_cx(&listing, &changed, &hubs, &measure, Tick { ms: 2, dt_us: 16_000 });
+    tick(&mut menu, &cx_changed);
+    assert_ne!(menu.stamp, first_stamp, "a changed library rebuilds the open menu");
+    assert_eq!(menu.form.key_at(0).unwrap().0, first_key, "the rebuild preserves the row identity");
     assert_eq!(menu.draft_rebuilds, 2);
     let changed_stamp = menu.stamp.clone();
-    effects(&mut menu, &cx_changed);
-    assert_eq!(menu.stamp, changed_stamp, "the changed source menu settles after one rebuild");
-    assert_eq!(menu.form.key_at(0).unwrap().0, first_key);
-    assert_eq!(menu.form.table.sel, first_selection);
+    tick(&mut menu, &cx_changed);
+    assert_eq!(menu.stamp, changed_stamp, "the changed menu settles after one rebuild");
     assert_eq!(menu.draft_rebuilds, 2);
 }

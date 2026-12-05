@@ -234,6 +234,21 @@ pub const WCODE_EXIT: c_uint = 505;
 /// retired pair.
 pub const WCODE_CH_UP_KEY: c_uint = 300;
 pub const WCODE_CH_DOWN_KEY: c_uint = 301;
+/// **The remote's RED key — measured on the dev set, 2026-08-26** (`docs/remote-keys.md` §9):
+/// `wcode` **486**, `sym` 0, in LG's private range above 300 like every other remote button here.
+/// The four colour buttons are contiguous — 486 RED, 487 GREEN, 488 YELLOW, 489 BLUE — and the
+/// standard evdev colour codes (`KEY_RED` 398 and friends) map to **0, not producible** on this
+/// firmware, so a search for them leads nowhere: evdev 289 is what produces 486.
+///
+/// **RED is the one colour this app binds** — it opens the focused item's full information, most
+/// importantly the file's whole name (spec `bibliotecas-carpetas-pills` C3: the grid cell has to
+/// elide it). LG's checklist item 40 is about the app not ACTING on whatever a remote happens to
+/// send, which is what [`is_bound`] enforces: the other three stay inert (`is_bound` false), and
+/// RED is claimed only by the screen whose focus names an item. The measurement above is one
+/// remote on one firmware — `docs/lab-diagnostics.md` §7 binds a colour by configuration for the
+/// same reason — which is why this is a named constant beside the rest of LG's table rather than a
+/// literal in a screen.
+pub const WCODE_RED: c_uint = 486;
 
 /// OK/confirm press — RETURN, keypad ENTER, or the remote's SELECT. The ONE OK predicate
 /// (app.rs + the login/profiles screens all route through it).
@@ -292,6 +307,10 @@ pub enum Key {
     /// unless the viewer chose that in Settings (`screens::root_back`); a key labelled EXIT carries
     /// no such ambiguity.
     Exit,
+    /// The remote's RED colour button ([`WCODE_RED`]) — the item's full information. A COLOUR key
+    /// and not a transport one: the screen whose focus names an item answers it, and every other
+    /// arm sees [`Key::Other`] from the same press, exactly as before this key was bound.
+    Red,
     /// The Magic Remote reporting that its pointer auto-hid ([`WCODE_POINTER_HIDDEN`]).
     PointerHidden,
     Other,
@@ -361,6 +380,12 @@ pub fn classify(sym: c_uint, wcode: c_uint) -> Key {
     }
     if wcode == WCODE_EXIT || sym == WCODE_EXIT {
         return Key::Exit;
+    }
+    // The colour buttons are LG's private range and arrive in `wcode` alone (`sym` 0), like every
+    // other remote button above 300, so this asks that field only. RED is the one this app binds;
+    // the other three are not named here at all and stay [`Key::Other`], which keeps them inert.
+    if wcode == WCODE_RED {
+        return Key::Red;
     }
     if is_back(sym, wcode) {
         return Key::Back;
@@ -440,10 +465,15 @@ pub fn page_dir(sym: c_uint, wcode: c_uint) -> Option<c_int> {
 /// It exists for a single caller and a single rule: `app.rs`'s `begin_fresh_press` runs for EVERY
 /// fresh press, *before* the ladder has decided whether anything takes it, and two of the things it
 /// does are global — it un-dismisses the player HUD and it aborts an armed tvOS click. So an
-/// unsupported key (LG checklist item 40: the colour buttons, GUIDE, INFO, the number pad on a
-/// screen with no keypad, a universal remote's whole extra half) woke the transport and cancelled a
-/// press in flight. The invariant is *a press consumed by neither a route-specific handler nor the
-/// global key ladder must produce no global side effect*, and this is its guard.
+/// unsupported key (LG checklist item 40: GREEN, YELLOW and BLUE, GUIDE, INFO, the number pad on a
+/// screen with no keypad, a universal remote's whole extra half) woke the transport and cancelled
+/// a press in flight. The invariant is *a press consumed by neither a route-specific handler nor
+/// the global key ladder must produce no global side effect*, and this is its guard.
+///
+/// **RED is bound now** (spec `bibliotecas-carpetas-pills` C3 — it opens the focused item's full
+/// information), so it answers `true` through [`classify`] like any other named [`Key`], and the
+/// rule above then applies to it in the ordinary way. Its three neighbours are still not bound at
+/// all: the app acts on none of them, so a press of one must wake nothing.
 ///
 /// **Five sources in a lab build, four in every other, because the map has never been one:**
 /// 1. [`classify`] — every named [`Key`].
@@ -522,6 +552,23 @@ mod tests {
         assert!(!inside_safe(Rect::FULL), "nor the whole panel");
     }
 
+    /// **RED is the one colour this app binds; the other three stay inert.** LG's checklist item 40
+    /// wants a press the app does not act on to wake nothing — GREEN, YELLOW and BLUE are exactly
+    /// that (487/488/489; `docs/remote-keys.md` §9), and RED answers only because the Library's own
+    /// handler takes it. Binding one colour must not quietly bind the block.
+    #[test]
+    fn only_red_of_the_colour_buttons_is_bound() {
+        assert_eq!(classify(0, WCODE_RED), Key::Red);
+        assert!(is_bound(0, WCODE_RED));
+        for wcode in [487, 488, 489] {
+            assert_eq!(classify(0, wcode), Key::Other, "wcode {wcode} names no Key");
+            assert!(!is_bound(0, wcode), "wcode {wcode} must reach no arm");
+        }
+        // RED rides in `wcode` alone; a `sym` carrying it names nothing, exactly as for every
+        // other remote button above 300 in this file.
+        assert_eq!(classify(WCODE_RED, 0), Key::Other);
+    }
+
     /// The Library pager's key set, which used to be spelled twice in `app.rs` in two shapes.
     #[test]
     fn the_pager_answers_both_spellings_and_nothing_else() {
@@ -584,6 +631,7 @@ mod tests {
             (0, WCODE_EXIT),
             (0, WCODE_REWIND),
             (0, WCODE_FASTFORWARD),
+            (0, WCODE_RED),
             (0, WCODE_POINTER_HIDDEN),
         ] {
             assert!(is_bound(sym, wcode), "sym={sym} wcode={wcode} names a Key");
@@ -666,7 +714,7 @@ mod tests {
 
     #[test]
     fn every_spelling_lands_on_its_own_key() {
-        let cases: [(c_uint, c_uint, Key); 27] = [
+        let cases: [(c_uint, c_uint, Key); 28] = [
             (SDLK_UP, 0, Key::Up),
             (SDLK_DOWN, 0, Key::Down),
             (SDLK_LEFT, 0, Key::Left { alt: false }),
@@ -696,6 +744,8 @@ mod tests {
             (0, WCODE_PLAY_ALT_B, Key::Play),
             (WCODE_STOP, 0, Key::Stop),
             (0, WCODE_STOP, Key::Stop),
+            // the colour button this app binds, and the one field it arrives in
+            (0, WCODE_RED, Key::Red),
             (0, WCODE_POINTER_HIDDEN, Key::PointerHidden),
             (0, 0, Key::Other),
         ];

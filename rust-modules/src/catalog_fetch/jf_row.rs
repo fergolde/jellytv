@@ -85,6 +85,12 @@ pub(crate) fn row(it: &BaseItemDto, sid: ServerId, sec: i64) -> PmsMovie {
     if kind == KIND_COLLECTION || kind == KIND_FOLDER {
         m.child_count = it.child_count.unwrap_or(0).max(0);
     }
+    // …and only a FOLDER says how much of what it holds is unwatched. It is the same server field
+    // a season's leaves are counted with above (`UserData.UnplayedItemCount`), read here for the
+    // one kind whose tile has no artwork to carry that answer instead.
+    if kind == KIND_FOLDER {
+        m.unplayed_count = ud.unplayed_item_count.unwrap_or(0).max(0);
+    }
     m.title = clean(&it.name);
     m.year = it.production_year.unwrap_or(0) as c_int;
     m.rating = clean(it.official_rating.as_deref().unwrap_or(""));
@@ -216,6 +222,40 @@ mod tests {
         assert_eq!(m.resume_ms, 0, "and nothing to resume");
         assert!(m.thumb.is_empty() && m.still.is_empty(),
             "a folder carries no art, so its cell names itself (the grid's artless rule)");
+    }
+
+    /// **A folder says how many of its files are still unwatched** — its share of the one indicator
+    /// the grid can show about a directory it has not opened (spec `bibliotecas-carpetas-pills`
+    /// C2). It is `UserData.UnplayedItemCount`, the field shows and seasons have counted their
+    /// leaves with since the port; a container is where a count of leaves MEANS something, so a
+    /// film never carries one and neither does a collection, which has no watch state at all.
+    #[test]
+    fn a_folder_counts_the_files_inside_it_still_unwatched() {
+        let folder = dto(r#"{"Id":"36edf81507b5c8eda566778b2a316c29","Type":"Folder",
+            "Name":"Season 1 extras","ChildCount":9,
+            "UserData":{"UnplayedItemCount":3,"Played":false}}"#);
+        let m = row(&folder, ServerId::UNSET, 12);
+        assert_eq!(m.kind, KIND_FOLDER);
+        assert_eq!((m.child_count, m.unplayed_count), (9, 3));
+        // No count (or no `UserData` at all) is ABSENT, not zero-of-everything-watched: the
+        // indicator only ever appears on a count the server actually sent.
+        for json in [
+            r#"{"Id":"36edf81507b5c8eda566778b2a316c29","Type":"Folder","Name":"Extras","ChildCount":4}"#,
+            r#"{"Id":"36edf81507b5c8eda566778b2a316c29","Type":"Folder","Name":"Extras","ChildCount":4,
+                "UserData":{"Played":true}}"#,
+        ] {
+            assert_eq!(row(&dto(json), ServerId::UNSET, 0).unplayed_count, 0, "{json}");
+        }
+        // PRESERVE: a leaf carries no such count, whatever the server sent with it — a film has
+        // no leaves inside it, so the field a folder's caption draws stays 0.
+        for json in [
+            r#"{"Id":"36edf81507b5c8eda566778b2a316c29","Type":"Movie","Name":"F",
+                "UserData":{"UnplayedItemCount":2,"Played":false}}"#,
+            r#"{"Id":"eeeeeeeeeeeee000000000000000000f","Type":"BoxSet","Name":"Trilogy",
+                "ChildCount":3,"UserData":{"UnplayedItemCount":2}}"#,
+        ] {
+            assert_eq!(row(&dto(json), ServerId::UNSET, 0).unplayed_count, 0, "{json}");
+        }
     }
 
     /// PRESERVE: a plain `Video`/`MusicVideo` — what a Home Videos or Music Videos library holds —

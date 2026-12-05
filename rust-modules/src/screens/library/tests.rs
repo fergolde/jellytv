@@ -738,7 +738,7 @@ fn published_library_projection_and_layout_enter_canonical_state() {
     page.target_layout.rows += 1;
     assert_ne!(prior, hash(&page), "target document geometry determines reveal and placement");
     let prior = hash(&page);
-    page.libraries.push((MORE, usize::MAX));
+    page.libraries.push((crate::ui::dispatch::STRIP_BASE, 1));
     assert_ne!(prior, hash(&page), "bounded favorite window determines available controls");
     let prior = hash(&page);
     page.readout = Readout::Failed;

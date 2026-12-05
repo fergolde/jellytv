@@ -71,7 +71,6 @@ const STATUS_GROUP: GroupId = GroupId(0x4c49_4212);
 const SORT: u32 = 1;
 const FILTER: u32 = 2;
 const RETRY: u32 = 3;
-const MORE: u32 = 4;
 /// "Connect without encryption?" over a failed source's read-out (`screens::plaintext_question`).
 const PLAINTEXT_GROUP: GroupId = GroupId(0x4c49_4213);
 const PLAINTEXT_CANCEL: u32 = 5;
@@ -400,16 +399,18 @@ impl LibraryScreen {
             if self.libraries.len() <= 1 {
                 self.libraries.clear();
             } else {
+                // **The row shows the selected library and its neighbours; it never grows an
+                // overflow control** (spec `bibliotecas-carpetas-pills` C1, L1/L7). The `+N` pill
+                // that used to stand in for the tail opened a SECOND list of the same libraries —
+                // the Sources menu — and the strip above every page already names each library as
+                // its own pill (S1/S5), so there is nothing left for an overflow control to add.
                 let widths: Vec<_> = self.library_lays(cx).iter().map(|lay|
                     crate::ui::widgets::strip_pill_rect(lay, 0.0, crate::ui::widgets::StatusOverlay::CTRL_H).w).collect();
                 let selected = self.libraries.iter().position(|(_, index)| *index == current).unwrap_or(0);
-                let more = std::ffi::CString::new(format!("+{}", widths.len().saturating_sub(1))).unwrap_or_default();
-                let more_w = cx.measure.width(&more, crate::ui::theme::size::BODY, true) + 2.0 * crate::ui::widgets::STRIP_PAD;
                 let (start, len) = layout::library_window(&widths, selected, layout::GRID_RIGHT - MARGIN_X,
-                    crate::ui::widgets::STRIP_GAP_WIDE, more_w, layout::MAX_LIBRARY_PILLS);
+                    crate::ui::widgets::STRIP_GAP_WIDE, layout::MAX_LIBRARY_PILLS);
                 if len < self.libraries.len() {
                     self.libraries = self.libraries[start..start + len].to_vec();
-                    self.libraries.push((MORE, usize::MAX));
                 }
             }
         }
@@ -657,15 +658,14 @@ impl LibraryScreen {
         // and none of them moves focus, so no `FocusMoved` will release it.
         self.provisional = None;
         self.placed.retain(|(_, placed)| *placed != elem);
-        // A singleton never reaches this screen at all any more (`self.libraries` is cleared in
-        // `sync`), so `MORE` is the only remaining way into the Sources menu — an ordinary library
-        // pill below always requests a section transition, never a menu.
-        if [TYPE, SORT, FILTER, MORE].contains(&elem) {
+        // The heading row's own chips. The row of library pills below them needs no entry here:
+        // each pill is a SECTION transition, never a menu (C1 — the Sources menu the old `+N`
+        // opened is gone with it).
+        if [TYPE, SORT, FILTER].contains(&elem) {
             if let (Some(target), Some(placed)) = (self.requested_address(cx), <Self as Focusable<H>>::place(self, &elem, cx, At::SpringTarget)) {
                 let r = placed.rest_rect;
                 fx.push(Fx::App(AppFx::Library(LibraryReq::Menu {
-                    kind: if elem == MORE { crate::screens::registry::LibraryMenuKind::Sources }
-                        else if elem == SORT { crate::screens::registry::LibraryMenuKind::Sort }
+                    kind: if elem == SORT { crate::screens::registry::LibraryMenuKind::Sort }
                         else if elem == TYPE { crate::screens::registry::LibraryMenuKind::Type }
                         else { crate::screens::registry::LibraryMenuKind::Filter },
                     anchor: [r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits()], target,
@@ -685,13 +685,13 @@ impl LibraryScreen {
             }
             let section = &directory.sections()[index];
             if let (Some(epoch), Some(sid)) = (directory.epoch(), section.sid) {
-                self.save_cursor(cx, fx);
-                self.pending.request_section(SectionTarget {
-                    epoch, index,
-                    identity: LibrarySectionIdentity { sid, key: section.key }, kind: section.kind,
-                });
-                self.page_fade.reload();
+                // **One path for "this section, please"**, whether the choice arrived from a pill
+                // here or from outside the screen: the screen's own handler for
+                // [`AppMsg::LibrarySelect`] is the only place that books the fade, the cursor and
+                // the pending commit, so a pill cannot drift from a selection made elsewhere.
+                let target = SectionAddress { epoch, sid, section: section.key };
                 fx.invalidate(Provenance::Input);
+                self.step(&ScreenEvent::App(AppMsg::LibrarySelect(target)), cx, fx);
             }
             return Handled::Yes;
         }
@@ -982,6 +982,9 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                 self.grid_fade.reload();
             }
             ScreenEvent::App(AppMsg::LibrarySelect(target)) => {
+                // **The one place a section choice is booked** — a library pill (`activate`) reaches
+                // the same three steps through this arm, so a selection from outside the screen and
+                // one from the row cannot fade, save the cursor or commit differently.
                 let directory = H::directory(cx);
                 if directory.epoch() == Some(target.epoch) {
                     if let Some(index) = directory.sections().iter().position(|section| section.sid == Some(target.sid) && section.key == target.section) {
@@ -990,6 +993,7 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                         self.page_fade.reload();
                     }
                 }
+                return Handled::Yes;
             }
             ScreenEvent::FocusMoved { from, to, by } => {
                 let grid_focus = Some(*to).filter(|key| key.entry == self.entry)
@@ -1212,6 +1216,25 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                 if let InputKind::Key { sym, wcode, edge: Edge::Down, .. } = input.kind {
                     if let Some(dir) = crate::ui::consts::page_dir(sym, wcode) {
                         return self.command(LibraryCmd::Page(dir), cx, fx);
+                    }
+                }
+                // **RED shows the focused item everything about itself** — the detail page, whose
+                // header is the one place the file's whole name reads (spec
+                // `bibliotecas-carpetas-pills` C3, L7: a grid cell has to elide it, and the answer
+                // that matters most is the name). The same page OK opens, so there is no second
+                // description of an item to keep in step. A FOLDER has no page of its own (it is
+                // opened, never described — `KIND_FOLDER`), and a chip, a pill or an empty grid
+                // names no item at all, so the press is left unclaimed rather than swallowed.
+                if let InputKind::Key { key, sym, wcode, edge: Edge::Down, .. } = input.kind {
+                    if crate::ui::consts::classify_input(key, sym, wcode) == crate::ui::consts::Key::Red {
+                        let focused = cx.focus.current;
+                        if let Some(item) = self.focused_item(focused, cx).filter(|item|
+                            !item.rk.is_empty() && item.kind != crate::catalog_fetch::jf_row::KIND_FOLDER)
+                        {
+                            fx.push(Fx::App(AppFx::Content(crate::screens::registry::ContentReq::Push(
+                                crate::screens::registry::ContentArg::Detail { sid: item.sid, rk: item.rk.clone() }))));
+                            return Handled::Yes;
+                        }
                     }
                 }
                 if let InputKind::Key { key: Key::Back, edge: Edge::Down, .. } = input.kind {

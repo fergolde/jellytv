@@ -41,6 +41,7 @@ pub(crate) fn of(m: &PmsMovie) -> TileFacts<'_> {
         season_index: m.season_index,
         ep_index: m.ep_index,
         child_count: m.child_count,
+        unplayed_count: m.unplayed_count,
         resume: m.resume_frac().map(|frac| Resume {
             frac,
             left_ms: m.dur_ns / 1_000_000 - m.resume_ms,
@@ -61,9 +62,9 @@ pub(crate) fn is_composite_thumb(thumb: &str) -> bool {
     crate::catalog::collections::composite_parts(thumb).is_some()
 }
 
-/// The row's numeric kind (`0` movie, `1` show, `2` season, `3` episode, `4` collection), named.
-/// A value outside that table is [`TileKind::Other`], which the library reads as none of the three
-/// it draws differently.
+/// The row's numeric kind (`0` movie, `1` show, `2` season, `3` episode, `4` collection, `6`
+/// folder), named. A value outside that table is [`TileKind::Other`], which the library reads as
+/// none of the three it draws differently.
 fn kind_of(kind: c_int) -> TileKind {
     match kind {
         0 => TileKind::Movie,
@@ -71,6 +72,7 @@ fn kind_of(kind: c_int) -> TileKind {
         2 => TileKind::Season,
         3 => TileKind::Episode,
         KIND_COLLECTION => TileKind::Collection,
+        crate::catalog_fetch::jf_row::KIND_FOLDER => TileKind::Folder,
         _ => TileKind::Other,
     }
 }
@@ -99,6 +101,7 @@ mod tests {
         assert_eq!(kind(2), TileKind::Season);
         assert_eq!(kind(3), TileKind::Episode);
         assert_eq!(kind(KIND_COLLECTION), TileKind::Collection);
+        assert_eq!(kind(crate::catalog_fetch::jf_row::KIND_FOLDER), TileKind::Folder);
         assert_eq!(kind(9), TileKind::Other);
     }
 
@@ -114,6 +117,7 @@ mod tests {
             season_index: 2,
             ep_index: 5,
             child_count: 7,
+            unplayed_count: 4,
             kind: 3,
             ..Default::default()
         };
@@ -123,6 +127,7 @@ mod tests {
         assert_eq!((f.title, f.show_title), ("Pilot", "Show"));
         assert_eq!((f.thumb, f.still, f.art), ("/poster", "/still", "/art"));
         assert_eq!((f.year, f.season_index, f.ep_index, f.child_count), (1999, 2, 5, 7));
+        assert_eq!(f.unplayed_count, 4, "a container's unwatched count travels with the rest");
         assert_eq!(f.kind, TileKind::Episode);
     }
 

@@ -44,6 +44,27 @@ fn focused_grid_labels_keep_the_shared_trailing_fact_including_under_a_menu() {
         "the still overlay carries the episode address; the focus caption adds its release date");
 }
 
+/// **A folder's focus caption says how much inside it is still unwatched** — owner report on the
+/// folders a documentaries library lists (spec `bibliotecas-carpetas-pills` C2): "en las librerias
+/// que tienen carpetas como los documentales, tienes que añadir un indicador con los archivos sin
+/// ver que contienen cada carpeta".
+///
+/// Graded through [`super::parts::grid_label`], the grid's own label construction, so the rule is
+/// read where the grid reads it. A folder with nothing left to watch captions nothing: the
+/// indicator is a claim about unwatched files, and "0 items · Unwatched" is not one.
+#[test]
+fn a_folder_captions_how_many_of_its_files_are_unwatched() {
+    let folder = PmsMovie { kind: crate::catalog_fetch::jf_row::KIND_FOLDER,
+        title: "Extras".into(), child_count: 9, unplayed_count: 3, ..Default::default() };
+    let label = super::parts::grid_label(&folder);
+    assert_eq!(label.title.unwrap().to_str().unwrap(), "Extras");
+    assert_eq!(label.caption.unwrap().to_str().unwrap(), "3 items · Unwatched",
+        "the folder's trailing fact is how many of its files are unwatched");
+    let finished = PmsMovie { unplayed_count: 0, ..folder };
+    assert!(super::parts::grid_label(&finished).caption.is_none(),
+        "a folder with nothing unwatched makes no claim");
+}
+
 #[test]
 fn a_focused_grid_caption_stays_inside_the_rail_reserved_band() {
     let p = Painter::root();
@@ -130,6 +151,31 @@ fn a_cell_with_a_poster_draws_no_name_over_its_art() {
         assert!(runs.is_empty(), "a tile with art draws no name, drew {:?}",
             runs.iter().map(|run| run.text.as_str()).collect::<Vec<_>>());
     }
+}
+
+/// …and an artless FOLDER wears its unwatched count on the tile too (spec C2): the unfocused
+/// band fits no caption, so without this the indicator would only exist under focus.
+#[test]
+fn an_artless_folder_wears_its_unwatched_count_without_focus() {
+    let style = Layout::new(false, &[], 40, true).style();
+    let rect = Rect::new(MARGIN_X, CONTENT_TOP, style.w, style.h);
+    let folder = PmsMovie { kind: crate::catalog_fetch::jf_row::KIND_FOLDER,
+        title: "Extras".into(), child_count: 9, unplayed_count: 3, ..Default::default() };
+    let runs = crate::ui::draw_census::capture_runs(|| {
+        assert!(super::parts::draw_without_art(Painter::recording(), &folder, rect, 1.0, &style));
+    });
+    let drawn: Vec<&str> = runs.iter().map(|run| run.text.as_str()).collect();
+    assert!(drawn.iter().any(|text| text.starts_with("Extras")),
+        "the folder names itself, drew {drawn:?}");
+    assert!(drawn.iter().any(|text| text.contains("3")),
+        "the folder wears its unwatched count unfocused, drew {drawn:?}");
+    let done = PmsMovie { unplayed_count: 0, ..folder };
+    let runs = crate::ui::draw_census::capture_runs(|| {
+        assert!(super::parts::draw_without_art(Painter::recording(), &done, rect, 1.0, &style));
+    });
+    let drawn: Vec<&str> = runs.iter().map(|run| run.text.as_str()).collect();
+    assert!(!drawn.iter().any(|text| text.contains("Unwatched")),
+        "a folder with nothing unwatched claims nothing, drew {drawn:?}");
 }
 
 #[test]

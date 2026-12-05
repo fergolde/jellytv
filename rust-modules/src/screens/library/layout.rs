@@ -257,20 +257,24 @@ pub(super) fn rail_scroll_target(scroll: f32, drive: usize, n: usize) -> f32 {
         (drive - 1.0) * RAIL_PITCH, max)
 }
 
-/// Preserve the selected favourite while reserving a visible overflow control.
-pub(super) fn library_window(widths: &[f32], selected: usize, available: f32, gap: f32, more: f32, cap: usize) -> (usize, usize) {
+/// The window of favourite pills the row draws: the one the selected library is in, sized to what
+/// the band holds, at most `cap` of them.
+///
+/// **There is no overflow control to reserve room for** (spec `bibliotecas-carpetas-pills` C1). The
+/// `+N` pill that used to stand in for the tail opened the Sources menu — a second list of the same
+/// libraries — and the strip above every page already names each one as its own pill, so the row
+/// simply shows the selected library beside as many neighbours as fit.
+pub(super) fn library_window(widths: &[f32], selected: usize, available: f32, gap: f32, cap: usize) -> (usize, usize) {
     if widths.is_empty() || cap == 0 { return (0, 0); }
     let total = widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
     if widths.len() <= cap && total <= available { return (0, widths.len()); }
-    let budget = available - more - gap;
-    let room = cap.saturating_sub(1).max(1);
     let selected = selected.min(widths.len() - 1);
     for start in 0..=selected {
         let mut width = 0.0;
         let mut len = 0;
-        for &pill in widths.iter().skip(start).take(room) {
+        for &pill in widths.iter().skip(start).take(cap) {
             let step = pill + if len == 0 { 0.0 } else { gap };
-            if len > 0 && width + step > budget { break; }
+            if len > 0 && width + step > available { break; }
             width += step;
             len += 1;
         }
