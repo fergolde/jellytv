@@ -46,7 +46,7 @@ Upstream releases, catalogue listing and support links live in the
 
 JellyTV starts on **webOS 4.0 and newer** (same baseline as upstream). Video playback is verified
 on an LG C1 (2021, webOS 6); on other models it is only known to start. If you try it on another
-TV, please [tell us what happened](https://github.com/fergolde/native-jelly/issues), whether it
+TV, please [tell us what happened](https://github.com/fergolde/jellytv/issues), whether it
 worked or not. Current upstream limits are listed in each
 [release note](https://github.com/sostk/native-jelly/releases/latest).
 
