@@ -619,6 +619,10 @@ pub(crate) fn player_requests(
                 press.begin_ctl(now);
                 *ok_armed = true;
             }
+            // RED on the bare transport, and `More`'s own stats row, are ONE bit in
+            // `app::diagnostics` — the same toggle, so the two paths can never disagree about what
+            // the panel is doing.
+            PlayerReq::ToggleStats => crate::app::diagnostics::toggle(),
             // The STOP key, a BACK with nothing else open and the failure read-out's own BACK
             // escape all reach the same ritual.
             PlayerReq::Exit => {

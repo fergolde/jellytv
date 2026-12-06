@@ -822,6 +822,22 @@ impl PlayerScreen {
         meta: crate::metadata::MetadataView<'_>,
     ) -> Handled {
         use consts::Key;
+        // **RED turns the Stats for nerds read-out on or off — and it is answered ABOVE the failure
+        // gate below, which is the one key that is.** That gate exists so a control the frame does
+        // not draw cannot be activated; this panel IS drawn over a failed playback too
+        // (`app::bridge::player_diagnostics_visible` yields only to the player's own panels), and a
+        // playback that FAILED is what a support report is written about. Below the gate the press
+        // would be swallowed exactly where the read-out is most wanted. Only the DOWN edge asks:
+        // the listener is `app::diagnostics::toggle`, which flips rather than opens, so a release
+        // arm would close the panel the press had just opened.
+        if key == Key::Red {
+            if edge == Edge::Down {
+                Self::ask(fx, PlayerReq::ToggleStats);
+                self.hud.extend(now, input::HUD_LINGER_MS);
+                self.publish();
+            }
+            return Handled::Yes;
+        }
         // **A terminal failure owns the whole frame, so almost nothing may be driven on it.**
         // `draw_hud` returns before painting anything under a `Failed` read-out, and a control
         // that is not drawn must not be activatable — two blind presses (DOWN, OK) once opened the
@@ -1655,7 +1671,7 @@ mod step_ladder_tests {
     use crate::screens::registry::AppFx;
     use crate::ui::consts::{
         SDLK_DOWN, SDLK_RETURN, SDLK_UP, WCODE_BACK, WCODE_PAUSE, WCODE_PLAY, WCODE_PLAYPAUSE,
-        WCODE_STOP,
+        WCODE_RED, WCODE_STOP,
     };
     use crate::ui::fixture::FixtureMeasure;
     use nj_machine::machine::{
@@ -1936,6 +1952,30 @@ mod step_ladder_tests {
         }
     }
 
+    /// **RED toggles Stats for nerds** — the read-out the `…` popover can also switch on, reached
+    /// from the bare transport without opening it. The press is the same with the HUD up and down:
+    /// the panel draws over the video either way and takes no keys, so nothing about it depends on
+    /// the transport's own visibility. Only the DOWN edge asks — the spring-back would toggle the
+    /// panel straight back off (`diagnostics::toggle` is not idempotent, unlike `open`/`close`).
+    #[test]
+    fn the_red_button_asks_to_toggle_stats() {
+        let _g = nj_base::testlock::serial();
+        for hud in [false, true] {
+            let mut page = PlayerScreen::new(ENTRY);
+            page.hud.visible_at_press = hud;
+            let (handled, reqs) = press(&mut page, 0, WCODE_RED, Edge::Down);
+            assert_eq!(handled, Handled::Yes, "hud={hud}");
+            assert_eq!(reqs, vec![PlayerReq::ToggleStats], "hud={hud}");
+            assert!(
+                page.hud.until >= 1_000 + input::HUD_LINGER_MS,
+                "hud={hud}: a panel opening over the picture re-arms the linger",
+            );
+            let (handled, reqs) = press(&mut page, 0, WCODE_RED, Edge::Up);
+            assert_eq!(handled, Handled::Yes, "hud={hud}");
+            assert!(reqs.is_empty(), "hud={hud}: the release is not a second toggle: {reqs:?}");
+        }
+    }
+
     /// PAUSE/PLAY/PLAYPAUSE all reach the shared `Transport` request unchanged — the port of
     /// `key_pause`/`key_play`'s Route::Player arms.
     #[test]
@@ -2109,7 +2149,7 @@ mod scrub_ownership_tests {
     use super::*;
     use crate::screens::player::overlay_tests::TestHost;
     use crate::screens::registry::AppFx;
-    use crate::ui::consts::{SDLK_RETURN, SDLK_RIGHT, WCODE_BACK, WCODE_EXIT};
+    use crate::ui::consts::{SDLK_RETURN, SDLK_RIGHT, WCODE_BACK, WCODE_EXIT, WCODE_RED};
     use crate::ui::fixture::FixtureMeasure;
     use nj_machine::machine::{
         Cx, Edge, Effects, EntryId, Fx, Handled, InputEvent, InputKind, InputOwner, MachineId,
@@ -2659,6 +2699,30 @@ mod scrub_ownership_tests {
         let (handled, reqs) = key_w(&mut page, 0, WCODE_EXIT, Edge::Down, 1_000);
         assert_eq!(handled, Handled::No, "EXIT falls through to the loop's own arm");
         assert!(reqs.is_empty());
+
+        crate::player::SHARED.pb_state.store(was, Relaxed);
+    }
+
+    /// **RED still reaches Stats for nerds while a failure owns the frame**, and that is why it is
+    /// answered ABOVE `handle_key`'s failure gate rather than like every other key. The read-out
+    /// draws over a failed playback too — `app::bridge::player_diagnostics_visible` yields only to
+    /// the player's own panels — so "nothing that is not drawn may be driven" does not reach it:
+    /// it is drawn, and RED is its control. Swallowed with the rest, the one screen a support
+    /// report is written from would be the one place the diagnostics panel cannot be reached.
+    #[test]
+    fn the_red_button_reaches_stats_under_a_failed_readout() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let was = crate::player::SHARED.pb_state.load(Relaxed);
+        crate::player::SHARED
+            .pb_state
+            .store(crate::player::PlaybackState::Error as u8, Relaxed);
+
+        let mut page = page_on_the_bar();
+        let (handled, reqs) = key_w(&mut page, 0, WCODE_RED, Edge::Down, 1_000);
+        assert_eq!(handled, Handled::Yes);
+        assert_eq!(reqs, vec![PlayerReq::ToggleStats], "the read-out is drawn here, so RED is live");
 
         crate::player::SHARED.pb_state.store(was, Relaxed);
     }

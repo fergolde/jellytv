@@ -396,8 +396,9 @@ reproduce rather than a rule to obey by quitting.
   predicts — 486-489 sit in a block with 480/481 (evdev 293/294) and 482 (BACK, evdev 303), not
   with each other by colour.
 
-  The app still binds none of them by default (checklist #40 wants them inert), and the presses
-  above confirmed that: four presses, four `key type=0x300` lines, nothing moved. `crate::lab`
+  The app binds RED since the JellyTV round (library: focused item's detail; player: Stats
+  for nerds toggle — checklist #40 justification: two documented, focus-scoped bindings, the
+  other three colours stay inert). `crate::lab`
   binds ONE of them in a lab build — `docs/lab-diagnostics.md` §7 — and it is configuration, not a
   constant, because this measurement is one remote on one firmware.
 

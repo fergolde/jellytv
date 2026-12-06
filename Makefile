@@ -1026,10 +1026,9 @@ APPINFO   = $(if $(filter stable,$(FLAVOR)),pkg/appinfo.json,pkg/.flavor/$(FLAVO
 # (grey NIGHTLY) for nightly — because those tiles sit side by side in one launcher.
 #
 # JELLYTV is the one non-stable flavour that must NOT wear a badge: it is the shipped build under a
-# second name, so it takes the tracked artwork in `pkg/` itself (`pkg/icon.png`, `pkg/largeIcon.png`
-# — the same two files stable ships). `ICONDIR=pkg` is exactly that and needs no second copy of the
-# artwork, which is also why `tools/mkicons.py` gains nothing here: there is no fresh badge to cut.
-ICONDIR   = $(if $(filter nightly,$(FLAVOR)),pkg/nightly,$(if $(filter jellytv,$(FLAVOR)),pkg,pkg/dev))
+# second name with its OWN brand, so it takes its own artwork in `pkg/jellytv/` (`icon.png`,
+# `largeIcon.png`, cut by `tools/mkicons.py` from `assets/jellytv-master.png`). No badge to cut.
+ICONDIR   = $(if $(filter nightly,$(FLAVOR)),pkg/nightly,$(if $(filter jellytv,$(FLAVOR)),pkg/jellytv,pkg/dev))
 ICONS     = $(if $(filter stable,$(FLAVOR)),pkg/icon.png pkg/largeIcon.png,$(ICONDIR)/icon.png $(ICONDIR)/largeIcon.png)
 # `pkg/lab.json` is in this list ONLY under LAB=1, and it is the whole handoff between the two
 # halves of the Cloud Lab bridge: `tools/nativejelly-lab start` writes it (endpoint, session,

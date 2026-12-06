@@ -307,9 +307,10 @@ pub enum Key {
     /// unless the viewer chose that in Settings (`screens::root_back`); a key labelled EXIT carries
     /// no such ambiguity.
     Exit,
-    /// The remote's RED colour button ([`WCODE_RED`]) — the item's full information. A COLOUR key
-    /// and not a transport one: the screen whose focus names an item answers it, and every other
-    /// arm sees [`Key::Other`] from the same press, exactly as before this key was bound.
+    /// The remote's RED colour button ([`WCODE_RED`]) — the item's full information in the
+    /// library, the Stats for nerds toggle during playback. A COLOUR key and not a transport
+    /// one: the screen whose focus names an item, or that is playing, answers it, and every
+    /// other arm sees [`Key::Other`] from the same press.
     Red,
     /// The Magic Remote reporting that its pointer auto-hid ([`WCODE_POINTER_HIDDEN`]).
     PointerHidden,

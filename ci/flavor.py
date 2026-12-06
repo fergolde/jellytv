@@ -97,6 +97,9 @@ def appinfo_for(flavor: str) -> dict:
     #     capitalised rather than titlecased generically, so both are spelled out.
     if flavor == "jellytv":
         a["title"] = "JellyTV"
+        # Own brand, own tile colour: the tracked iconColor belongs to the Native Jelly
+        # artwork. Sampled from assets/jellytv-master.png corner (2,2) via tools/mkicons.py.
+        a["iconColor"] = "#07080d"
     else:
         suffix = "Nightly" if flavor == "nightly" else flavor
         a["title"] = f"{a['title']} {suffix}"
@@ -228,9 +231,11 @@ def _selftest() -> int:
           "jellytv's tile is its own brand, not the tracked brand plus a badge — the case that "
           "widens ci/mkipk.py::stage_resources to a second title shape")
     jelly_moved = {k for k in tracked_appinfo if jelly.get(k) != tracked_appinfo[k]}
-    check(jelly_moved == {"id", "title"},
-          "only id and title differ between jellytv and stable (also saw "
-          f"{sorted(jelly_moved - {'id', 'title'})})")
+    check(jelly_moved == {"id", "title", "iconColor"},
+          "only id, title and iconColor differ between jellytv and stable (also saw "
+          f"{sorted(jelly_moved - {'id', 'title', 'iconColor'})})")
+    check(jelly["iconColor"] == "#07080d",
+          f'jellytv iconColor matches its own artwork corner (got {jelly["iconColor"]!r})')
     check(jelly["version"] == tracked_appinfo["version"],
           f'jellytv keeps the tracked version ({jelly["version"]}) — it is not a dated channel')
     jelly_control = control_for(tracked_control, "jellytv")

@@ -244,6 +244,11 @@ pub(crate) enum PlayerReq {
     /// `super::bridge::open_player_overlay` straight from the loop's key ladder; `PlayerScreen`
     /// may not name that function itself (§2.2), so it asks instead.
     OpenOverlay(crate::screens::player::overlay::OverlayKind),
+    /// **RED turns the Stats for nerds read-out on or off** — the same bit the `…` popover's own
+    /// `ToggleStats` row flips (`app::playback::apply_more_action`), reached from the bare
+    /// transport without opening a panel over the picture. It is a request because the state is
+    /// `app::diagnostics`'s static and `screens/` may not name `app` (§2.2, the `[screens]` layer).
+    ToggleStats,
     /// **OK landed on the transport's own control row** — whichever disc, the Skip pill or the Up
     /// Next tile currently occupies it (restructure phase 12, the old `key_ok`'s `focus == 1`
     /// arm). Arms the same tvOS press dip [`ArmInfoPress`](PlayerReq::ArmInfoPress) does; the
