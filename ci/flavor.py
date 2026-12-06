@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Which install a package is for — a transform from the tracked descriptors to a flavour's.
 
-Three builds of this app live on one television: `stable` is what users install
+FOUR builds of this app can live on one television: `stable` is what users install
 (`com.sostk.nativejelly` — the id in every release, every manifest and the webosbrew channel listing),
 `debug` is the day-to-day developer build beside it (`com.sostk.nativejelly.debug`), with its own
-launcher tile, its own sign-in and its own `/tmp` root, and `nightly` (`com.sostk.nativejelly.nightly`)
+launcher tile, its own sign-in and its own `/tmp` root, `nightly` (`com.sostk.nativejelly.nightly`)
 is a third install beside both — always a `RELEASE=1` build (no dev triggers, ever), with its own
 tile ("Native Jelly Nightly"), its own sign-in and its own `/tmp` root, that additionally carries a
 PACKAGE version ahead of the tracked one (see `appinfo_for`'s nightly arm) and a dated REPORTED
-version (`rust-modules/build.rs::emit_version`'s `NJ_CHANNEL=nightly` arm). The Makefile's FLAVOR
-block is the account of why; this file is the part that has to be identical in three places at
-once.
+version (`rust-modules/build.rs::emit_version`'s `NJ_CHANNEL=nightly` arm) — and `jellytv`
+(`com.sostk.nativejelly.jellytv`) is the fourth: the same shipped build under its own product
+identity, titled **JellyTV** on the launcher, with its own sign-in and its own `/tmp` root, so it
+coexists with the official install on one set instead of overwriting it. The Makefile's FLAVOR
+block is the account of why; this file is the part that has to be identical in four places at once.
 
 **PATCH, DO NOT DUPLICATE.** `pkg/appinfo.json` has 15 fields and exactly TWO of them may differ
 between flavours: `id` and `title`. The other thirteen — `type`, `main`, `transparent`,
@@ -85,11 +87,19 @@ def appinfo_for(flavor: str) -> dict:
     a["id"] = app_id(flavor)
     # The launcher shows this under the tile. Two tiles reading `Native Jelly` would be a coin flip
     # every time, and the badged icon only helps someone who is looking at the artwork rather than
-    # at a list — `dev/listApps` and SAM's own dialogs show the title, not the icon. Nightly's own
-    # title is a product decision ("Native Jelly Nightly", capitalised) rather than the bare lowercase
-    # suffix debug uses, so it is spelled out rather than titlecased generically.
-    suffix = "Nightly" if flavor == "nightly" else flavor
-    a["title"] = f"{a['title']} {suffix}"
+    # at a list — `dev/listApps` and SAM's own dialogs show the title, not the icon.
+    #
+    # TWO SHAPES, and which one a flavour wears is a product decision made HERE:
+    #   * a BADGE on the tracked brand — `Native Jelly Nightly`, `Native Jelly debug` — for the
+    #     builds that sit beside the app users get;
+    #   * its OWN BRAND — `JellyTV` — for an identity that is not a teammate of `Native Jelly` but
+    #     a differently-named product shipped from the same source. Nightly's own title is
+    #     capitalised rather than titlecased generically, so both are spelled out.
+    if flavor == "jellytv":
+        a["title"] = "JellyTV"
+    else:
+        suffix = "Nightly" if flavor == "nightly" else flavor
+        a["title"] = f"{a['title']} {suffix}"
     # NIGHTLY ONLY: the package version itself moves to the next minor (or next patch, on a
     # maintenance line) — the SAME arithmetic `rust-modules/build.rs::emit_version` uses for a
     # `-dev` build's REPORTED version, reused here via `ci/version_rule.py` rather than
@@ -103,6 +113,28 @@ def appinfo_for(flavor: str) -> dict:
             raise SystemExit(err)
         a["version"] = "{}.{}.{}".format(*triplet)
     return a
+
+
+def localized_title(title: str, flavor: str) -> str:
+    """The `title` a `resources/<locale>/appinfo.json` staged for `flavor` must carry.
+
+    ONE rule, in the module that already decides what a flavour's tile is called, because
+    `ci/mkipk.py::stage_resources` and `ci/check-package.py` both have to apply it and neither may
+    re-derive it. It mirrors `appinfo_for`'s two shapes exactly:
+
+    * a BADGED flavour appends that badge to the locale's own title — `Native Jelly` + ` Nightly`,
+      so a Korean set does not show the bare brand beside an English set showing the badge;
+    * a flavour with its OWN BRAND replaces the title outright, because `JellyTV` is not a
+      translation of `Native Jelly` and must not fall back to it in any locale.
+
+    `title` is the tracked locale's title (`pkg/resources/<locale>/appinfo.json`), which
+    `ci/check-package.py` grades as the untranslated brand in the tree.
+    """
+    if flavor == "stable":
+        return title
+    full = appinfo_for(flavor)["title"]
+    base = appinfo_for("stable")["title"]
+    return title + full[len(base):] if full.startswith(base) else full
 
 
 def control_for(text: str, flavor: str) -> str:
@@ -183,6 +215,40 @@ def _selftest() -> int:
     check(f"Version: {nightly['version']}" in nightly_control,
           "nightly control Version is the bumped nightly package version")
 
+    # JELLYTV is the fourth install, and the first flavour whose tile is its OWN BRAND rather than
+    # the tracked one plus a badge. That is why the two shapes `appinfo_for` can produce are
+    # asserted together: a regression to "always append a suffix" would silently rename the tile
+    # `Native Jelly jellytv`, and a regression the other way would rename nightly's.
+    jelly = appinfo_for("jellytv")
+    check(jelly["id"] == f"{STABLE_ID}.jellytv",
+          f'jellytv appinfo id == {STABLE_ID}.jellytv (got {jelly["id"]})')
+    check(jelly["title"] == "JellyTV",
+          f'jellytv appinfo title is JellyTV (got {jelly["title"]!r})')
+    check(not jelly["title"].startswith(tracked_appinfo["title"]),
+          "jellytv's tile is its own brand, not the tracked brand plus a badge — the case that "
+          "widens ci/mkipk.py::stage_resources to a second title shape")
+    jelly_moved = {k for k in tracked_appinfo if jelly.get(k) != tracked_appinfo[k]}
+    check(jelly_moved == {"id", "title"},
+          "only id and title differ between jellytv and stable (also saw "
+          f"{sorted(jelly_moved - {'id', 'title'})})")
+    check(jelly["version"] == tracked_appinfo["version"],
+          f'jellytv keeps the tracked version ({jelly["version"]}) — it is not a dated channel')
+    jelly_control = control_for(tracked_control, "jellytv")
+    check(f"Package: {STABLE_ID}.jellytv" in jelly_control,
+          "jellytv control Package is the jellytv id")
+    check(f"Version: {jelly['version']}" in jelly_control,
+          "jellytv control Version stays the tracked one")
+
+    # The LOCALIZED descriptors follow the same two shapes, through the one rule `mkipk` and
+    # `check-package` both call.
+    base_title = tracked_appinfo["title"]
+    check(localized_title(base_title, "stable") == base_title
+          and localized_title(base_title, "debug") == f"{base_title} debug"
+          and localized_title(base_title, "nightly") == f"{base_title} Nightly",
+          "a badged flavour re-applies its badge to a locale's title")
+    check(localized_title(base_title, "jellytv") == "JellyTV",
+          "jellytv replaces a locale's title with its own brand, in every language")
+
     # The same string, in three languages that cannot see each other.
     rust = (ROOT / "rust-modules/base/src/paths.rs").read_text()
     check(f'STABLE_APP_ID: &str = "{STABLE_ID}"' in rust,
@@ -204,18 +270,21 @@ def _selftest() -> int:
     rs_stable = re.search(r"(?m)^const STABLE_PORT: u16 = (\d+);", cap)
     mk_port = re.search(
         r"(?m)^APPPORT\s*=\s*\$\(if \$\(filter stable,\$\(FLAVOR\)\),(\d+),"
-        r"\$\(if \$\(filter nightly,\$\(FLAVOR\)\),(\d+),(\d+)\)\)", mk)
+        r"\$\(if \$\(filter nightly,\$\(FLAVOR\)\),(\d+),"
+        r"\$\(if \$\(filter jellytv,\$\(FLAVOR\)\),(\d+),(\d+)\)\)\)", mk)
     check(rs_stable is not None and mk_port is not None
           and rs_stable.group(1) == mk_port.group(1)
-          and int(mk_port.group(3)) == int(mk_port.group(1)) + 1
+          and int(mk_port.group(4)) == int(mk_port.group(1)) + 1
           and int(mk_port.group(2)) == int(mk_port.group(1)) + 2
+          and int(mk_port.group(3)) == int(mk_port.group(1)) + 3
           and 'Some("debug") => STABLE_PORT + 1,' in cap
-          and 'Some("nightly") => STABLE_PORT + 2,' in cap,
+          and 'Some("nightly") => STABLE_PORT + 2,' in cap
+          and 'Some("jellytv") => STABLE_PORT + 3,' in cap,
           "capture port: Makefile APPPORT and capture::default_port agree "
-          "(stable, debug=+1, nightly=+2)")
-    check(len(FLAVORS) == 3,
-          "the capture-port rule now names debug and nightly explicitly — a FOURTH flavour needs "
-          "a real decision in both capture.rs and the Makefile, the same way nightly just did")
+          "(stable, debug=+1, nightly=+2, jellytv=+3)")
+    check(len(FLAVORS) == 4,
+          "the capture-port rule names every flavour explicitly — a FIFTH flavour needs a real "
+          "decision in both capture.rs and the Makefile, the same way jellytv just did")
 
     # The seven query targets are the FIRST targets in the Makefile, and make takes the first
     # target it sees as the default goal. That made a bare `make` print the flavour and exit 0

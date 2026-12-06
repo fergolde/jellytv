@@ -753,22 +753,20 @@ impl<'a> DirectoryView<'a> {
     pub(crate) fn discovery(self) -> SecFetch {
         self.0.discovery
     }
-    /// Press-time section, not necessarily the committed one during a page fade.
+    /// Press-time section, not necessarily the committed one during a page fade — the favourites
+    /// of one kind, as one source's rows. `#[cfg(test)]` because its only PRODUCTION reader was the
+    /// Library page's in-page pill row, removed with that row (spec
+    /// `bibliotecas-carpetas-pills` ronda 3 A: the strip above every page already names each
+    /// library). The projection assertion in this module's own test is what keeps it honest
+    /// against `BrowseState::source_rows_for`, so it stays as that witness rather than as an
+    /// unread `pub(crate)` accessor.
+    #[cfg(test)]
     pub(crate) fn rows_for(self, section: usize) -> impl Iterator<Item = &'a super::SrcRow> {
         let kind = self.sections().get(section).map(|s| s.kind);
         self.sections()
             .iter()
             .filter(move |s| Some(s.kind) == kind && s.row.pinned)
             .map(|s| &s.row)
-    }
-
-    /// Favourite libraries represented by the current type pill, with their table indices.
-    pub(crate) fn favorite_sections_for(
-        self,
-        section: usize,
-    ) -> impl Iterator<Item = (usize, &'a SectionView)> {
-        self.rows_for(section)
-            .filter_map(move |row| self.sections().get(row.section).map(|s| (row.section, s)))
     }
 }
 

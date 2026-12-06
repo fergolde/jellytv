@@ -526,7 +526,6 @@ pub(crate) struct LibrarySectionIdentity {
 /// instance registry as tombstones so `KeyRegion` never guesses ownership from live membership.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum LibraryIdentity {
-    Library(LibrarySectionIdentity),
     Shelf {
         section: LibrarySectionIdentity,
         hub: String,
@@ -912,7 +911,6 @@ fn write_library_section(section: &LibrarySectionIdentity, c: &mut nj_machine::m
 
 fn write_library_identity(identity: &LibraryIdentity, c: &mut nj_machine::machine::Canon) {
     match identity {
-        LibraryIdentity::Library(section) => { c.u32(0); write_library_section(section, c); }
         LibraryIdentity::Shelf { section, hub, sid, rk } => {
             c.u32(1); write_library_section(section, c); c.str(hub).u32(u32::from(sid.raw())).str(rk);
         }
@@ -1214,6 +1212,18 @@ pub(crate) enum AppMsg {
     Home(HomeCmd),
     Library(LibraryCmd),
     LibraryEdit { target: crate::stores::browse::SectionAddress, edit: crate::stores::browse::QueryEdit },
+    /// **A section choice made INSIDE a mounted Library page.** No production route constructs it
+    /// any more: the press that used to (the page's own row of library pills) went with that row
+    /// (spec `bibliotecas-carpetas-pills` ronda 3 A, L7 — "ya tenemos el menu superior con todas
+    /// las librerias"), and the strip above every page selects through
+    /// [`LibraryReq::Library`](crate::screens::registry::LibraryReq::Library), which mounts a page
+    /// already at the pressed library rather than fading a mounted one.
+    ///
+    /// The arm STAYS, and not out of politeness: it is the page's one implementation of "this
+    /// section, please" — save the cursor, book the transaction, reload the page fade — and the
+    /// Library's own tests drive every section transition through it. `#[allow(dead_code)]` is
+    /// scoped to the variant and covers exactly what is gone: a production CONSTRUCTOR.
+    #[allow(dead_code)]
     LibrarySelect(crate::stores::browse::SectionAddress),
     DetailRestore {
         spot: crate::metadata::Spot,
@@ -2182,8 +2192,6 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
     crate::screens::library::SHAPE[3],
     crate::screens::library::SHAPE[4],
     crate::screens::library::SHAPE[5],
-    crate::screens::library::SHAPE[6],
-    crate::screens::library::SHAPE[7],
     crate::screens::library::menu::SHAPE[0],
     crate::screens::library::menu::SHAPE[1],
     crate::screens::account_menu::SHAPE,
@@ -2332,7 +2340,12 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // `bibliotecas-carpetas-pills` S2/S4. A pending drill-in is logical state the old census could not
 // describe, so every replay fixture recorded under the previous pin must be re-recorded
 // (`tools/nativejelly-rec rerecord`) before a Library transcript is trusted again.
-const SCREEN_SHAPES_PIN: u64 = 0xc551_0a22_3c04_ee0f;
+// **In-page library pill row removed** (previous pin: 0xc551_0a22_3c04_ee0f): `LibraryScreen` and
+// `LibraryLayout` lose the library selector — its group, its `libraries` census, its pill-strip
+// paint state and the document band they reserved — because the strip above every page already
+// names each library as its own pill (spec `bibliotecas-carpetas-pills`, ronda 3 A). The recorded
+// fingerprint moves for that reason alone; rerecord replay fixtures as for any other bump.
+const SCREEN_SHAPES_PIN: u64 = 0x78e0_5431_ef08_7e29;
 
 #[cfg(test)]
 mod arg_tests {

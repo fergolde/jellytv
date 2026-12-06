@@ -231,9 +231,9 @@ impl GridPart {
             elems: Vec::new(),
             known: Vec::new(),
             identity: None,
-            layout: Layout::new(false, &[], 0, false),
+            layout: Layout::new(&[], 0, false),
             scroll: 0.0,
-            target_layout: Layout::new(false, &[], 0, false),
+            target_layout: Layout::new(&[], 0, false),
             scroll_target: 0.0,
             pop: (None, Spring::at(1.0)),
             let_gos: Vec::new(),
@@ -715,7 +715,7 @@ mod pop_tests {
     fn episode_grid_geometry_and_page_window_share_four_column_rows() {
         let mut grid = GridPart::new(EntryId(7), GroupId(3));
         grid.elems = (1..=80).collect();
-        let layout = Layout::new(false, &[], 20, true).with_episodes(true);
+        let layout = Layout::new(&[], 20, true).with_episodes(true);
         grid.set_geometry(layout, 0.0, layout, 0.0);
         let first = grid.rect_at(0, false, 1.0);
         let next_row = grid.rect_at(4, false, 1.0);

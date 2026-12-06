@@ -5055,11 +5055,15 @@ pub(crate) const STRIP_PAD: f32 = 26.0;
 pub(crate) const STRIP_GAP: f32 = theme::space::SM;
 /// …and the wide rung, for a strip whose pills carry PHRASES rather than words.
 ///
-/// Owner call from the panel, on the Library's library row and the Filmography route's department
-/// filter together. The padding is a property of the pill and never changes; the air between two
-/// of them is a property of the ROW, and at `SM` two adjacent plates carrying several words each
-/// read as one long run with a seam in it rather than as two controls. The season strip keeps
-/// [`STRIP_GAP`]: "Season 3" is a word and a number, and it separates cleanly at the tight rung.
+/// Owner call from the panel, on the Filmography route's department filter. The padding is a
+/// property of the pill and never changes; the air between two of them is a property of the ROW,
+/// and at `SM` two adjacent plates carrying several words each read as one long run with a seam in
+/// it rather than as two controls. The season strip keeps [`STRIP_GAP`]: "Season 3" is a word and a
+/// number, and it separates cleanly at the tight rung.
+///
+/// The Library's in-page row of library pills was the other caller of this rung; it went with the
+/// row (spec `bibliotecas-carpetas-pills` ronda 3 A), and the strip above every page lays its own
+/// pills out with it still.
 pub(crate) const STRIP_GAP_WIDE: f32 = theme::space::MD;
 /// Per-pill horizontal advance past the CONTENT width — derived from the two above rather than
 /// spelled, so a change to the padding cannot silently change the gap (which is what 52 vs 18 used
@@ -5095,9 +5099,10 @@ pub(crate) fn strip_span(lays: &[StripLay], i: usize, h: f32) -> Option<(f32, f3
 
 /// **Draw a whole strip — both capsules, then every on-screen pill — through ONE scroll offset.**
 ///
-/// This is the one draw path every [`TabStrip`] consumer uses (the detail page's season tabs, the
-/// Filmography department filter and the Library's library row), because the capsules and the pills
-/// are two halves of one picture and must never be placed by two offsets. The Filmography route
+/// This is the one draw path every [`TabStrip`] consumer uses (the detail page's season tabs and
+/// the Filmography department filter; the Library's in-page row of library pills stopped being a
+/// consumer when the row was removed, spec `bibliotecas-carpetas-pills` ronda 3 A), because the
+/// capsules and the pills are two halves of one picture and must never be placed by two offsets. The Filmography route
 /// drew them with two: its pills were laid out already scrolled while its capsules were drawn in
 /// content space through an UN-translated painter, so the moment the row scrolled the focus plate
 /// slid off its own label by exactly the scroll (issue 14). Here the translate is applied once and
@@ -5495,9 +5500,9 @@ pub(crate) struct StripRender {
     /// The top row's travelling capsules ([`TabStrip`]). Owned here for the same reason
     /// `tab_scroll` is: ONE tab bar is drawn by three screens, and the capsule must carry ACROSS a
     /// Home/Library/Search route flip — that carry IS the transition. Stepped from
-    /// [`StripRender::update`], so it moves on the PRESS frame: Library hands its *pending* section
-    /// down here (`library::view_section`), which is what puts the capsule on the new pill while
-    /// the grid is still dissolving under it.
+    /// [`StripRender::update`], so it moves on the PRESS frame: a screen hands its *pending*
+    /// section down here (`screens::library`'s is `LibraryScreen`'s pending section transaction),
+    /// which is what puts the capsule on the new pill while the grid is still dissolving under it.
     top_strip: TabStrip,
     /// How far the chip is into its focused face, 0..1. Owned here for the same reason `tab_scroll`
     /// is: ONE bar is drawn by three screens, and the unfurl has to carry ACROSS a
@@ -6416,9 +6421,10 @@ impl StripRender {
         );
         // The bar is CONTINUOUS chrome across the Home↔Library route change and the capsule has to
         // start travelling on the PRESS frame, before the route flips — so the selection is the
-        // NAV's pending one whenever there is one, exactly as `library::view_section` is the
-        // pending one for that screen's own chips. Resolved HERE, in the one function both screens
-        // call, so neither can forget it and the two can never disagree about which pill is lit.
+        // NAV's pending one whenever there is one, exactly as `screens::library`'s page reads its
+        // own pending section transaction for that screen's chips. Resolved HERE, in the one
+        // function both screens call, so neither can forget it and the two can never disagree
+        // about which pill is lit.
         // (It also carries into `idx` below, so a strip that must SCROLL to reach the destination
         // starts scrolling on the press frame too.)
         let idx = if focused >= 0 { focused } else { selected.max(0) } as usize;

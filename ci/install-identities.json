@@ -16,5 +16,10 @@
     "app_id": "com.sostk.nativejelly.nightly",
     "object_id": "njstate.night",
     "legacy_object_id": "plxstate.night"
+  },
+  {
+    "name": "jellytv",
+    "app_id": "com.sostk.nativejelly.jellytv",
+    "object_id": "njstate.jelly"
   }
 ]

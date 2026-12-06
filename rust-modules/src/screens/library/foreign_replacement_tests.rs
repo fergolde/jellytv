@@ -261,16 +261,10 @@ fn foreign_table_replacement_during_grid_query_mounts_incoming_engine_focus_and_
             )
         )));
         let first = engine.current(OWNER).unwrap();
-        let selected = page
-            .libraries
-            .iter()
-            .find(|(_, index)| *index == incoming_index)
-            .unwrap()
-            .0;
         assert_eq!(
-            first,
-            page.key(selected),
-            "first incoming focus is its selected library, not the outgoing deep card"
+            engine.current_group(OWNER),
+            Some(page.first_group()),
+            "first incoming focus is the incoming document's head, not the outgoing deep card"
         );
         assert_eq!(page.scroll.pos, 0.0);
         assert_eq!(
@@ -302,9 +296,7 @@ fn foreign_table_replacement_during_grid_query_mounts_incoming_engine_focus_and_
         for n in 163..240 {
             incoming.frame(&mut page, &mut engine, n);
         }
-        incoming.down(&mut page, &mut engine); // selected library -> toolbar
-        assert_eq!(engine.current_group(OWNER), Some(page.toolbar_group()));
-        incoming.down(&mut page, &mut engine); // toolbar -> the incoming grid's first row, under the chip
+        incoming.down(&mut page, &mut engine); // the document head -> the incoming grid's first row, under the chip
         let (row, col) = page.grid_position(engine.current(OWNER)).expect("DOWN lands in the grid");
         assert_eq!(row, 0);
         let key = engine.current(OWNER).unwrap();

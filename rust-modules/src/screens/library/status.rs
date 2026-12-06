@@ -19,14 +19,6 @@ impl LibraryScreen {
         let mut overlay = StatusOverlay::new(self.status_frame(), caption, kind)
             .page(glyph).phase(cx.tick.ms)
             .focused(cx.focus.current == Some(self.key(RETRY)));
-        // The tab strip (`draw_library_controls`) stays live above a failed section's read-out —
-        // a section failing is not the app failing — so the glyph is told where that chrome's
-        // bottom edge is, and would shrink to clear it if the strip ever reached the natural box
-        // (`glyph_ceiling`'s own doc). At the current anchor it never does; the ceiling is a guard. `self.libraries` empty is exactly the condition `draw_library_controls` itself
-        // uses to skip drawing the strip at all.
-        if !self.libraries.is_empty() {
-            overlay = overlay.glyph_ceiling(CONTENT_TOP + StatusOverlay::CTRL_H);
-        }
         if let Some(reason) = reason { overlay = overlay.reason(reason); }
         if self.readout == Readout::Failed {
             overlay = overlay.action(super::super::plaintext_question::primary(self.plaintext.verdict()));

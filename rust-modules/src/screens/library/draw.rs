@@ -133,7 +133,6 @@ impl LibraryScreen {
     fn draw_document<H: LibraryLike>(&self, f: &mut DrawFrame<'_, '_, H>) {
         let p = f.painter.alpha(f.page_alpha * self.page_fade.alpha());
         let env = Env::inert();
-        self.draw_library_controls(f);
         crate::ui::profile::phase("lb.shelves", || {
             for (index, row) in self.shelves.iter().enumerate() {
                 let Some(shelf) = H::section_hubs(f.cx).shelves().get(index) else { continue };
@@ -175,19 +174,6 @@ impl LibraryScreen {
         }
     }
 
-    fn draw_library_controls<H: LibraryLike>(&self, f: &DrawFrame<'_, '_, H>) {
-        let p = f.painter.alpha(f.page_alpha * self.page_fade.alpha());
-        let pop = self.library_pop.scale_with(0, f.press.scale);
-        let y = CONTENT_TOP - self.scroll.pos - self.shelves.first().map_or(0.0, |row| row.motion.lift());
-        if self.libraries.is_empty()
-            || !document_band_visible(p, y, crate::ui::widgets::StatusOverlay::CTRL_H, pop) { return; }
-        // Singleton selectors are hidden for every profile in `sync`; the remaining controls
-        // are always the library pill strip — drawn through the one shared strip path.
-        crate::ui::widgets::draw_strip(p, &self.library_capsules, &self.library_lays(f.cx), y,
-            crate::ui::widgets::StatusOverlay::CTRL_H, 0.0,
-            crate::ui::widgets::TabGround::Plated { pop });
-    }
-
     fn draw_grid_header<H: LibraryLike>(&self, f: &DrawFrame<'_, '_, H>) {
         let p = f.painter.alpha(f.page_alpha * self.page_fade.alpha());
         let y = CONTENT_TOP + self.layout.grid_block_top() - self.scroll.pos;
@@ -206,10 +192,6 @@ impl LibraryScreen {
 
     fn record_document_stops<H: LibraryLike>(&self, f: &mut DrawFrame<'_, '_, H>) {
         if !f.records_stops() { return; }
-        for (index, (elem, _)) in self.libraries.iter().enumerate() {
-            let rect = self.library_rect(index, f.cx);
-            if on_axis(rect.y, rect.h, SCR_H, 0.0) { self.stop(*elem, f); }
-        }
         for (index, row) in self.shelves.iter().enumerate() {
             let origin = self.layout.shelf_y(index, self.scroll.pos);
             if !shelf_on_screen(origin, self.layout.shelf_pitch(index)) { continue; }

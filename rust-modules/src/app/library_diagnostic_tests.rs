@@ -220,14 +220,24 @@ fn library_sweep_visits_the_whole_document_and_reverses_at_its_ends() {
         frame(&mut d, &mut rig, AppArg::Library, tick(i), vec![]);
     }
     let instance = d.nav.top_page().unwrap().inst.as_ref().unwrap().id;
+    // The document head is the first shelf, or the heading row above the grid when there is none
+    // — the in-page library row that used to sit above both is gone (spec
+    // `bibliotecas-carpetas-pills` ronda 3 A). The sweep is entered at the heading row, from which
+    // DOWN walks the shelves above it and then the whole grid.
+    let toolbar = d
+        .top_screen()
+        .unwrap()
+        .as_any()
+        .unwrap()
+        .downcast_ref::<crate::screens::library::LibraryScreen>()
+        .unwrap()
+        .toolbar_group();
     d.emit(
         MachineId::Nav,
         Fx::Deliver(
             MachineId::Instance(instance),
             Delivery::Screen(ScreenEvent::Enter(crate::ui::screen::Enter::Fresh {
-                focus: crate::ui::screen::FocusTarget::ContainerGroup(
-                    crate::screens::library::LIBRARY_GROUP,
-                ),
+                focus: crate::ui::screen::FocusTarget::ContainerGroup(toolbar),
             })),
         ),
     );
@@ -254,7 +264,10 @@ fn library_sweep_visits_the_whole_document_and_reverses_at_its_ends() {
         if region == "grid" {
             grid_rows.insert(row);
         }
-        if region == "library" && grid_rows.contains(&19) {
+        // The document head is its FIRST SHELF now that the in-page library row is gone
+        // (`bibliotecas-carpetas-pills` ronda 3 A), so the sweep has come back to it when it
+        // reaches shelf 0 again after walking the grid's last row.
+        if region == "shelf" && row == 0 && grid_rows.contains(&19) {
             returned = true;
             break;
         }
@@ -263,7 +276,7 @@ fn library_sweep_visits_the_whole_document_and_reverses_at_its_ends() {
     }
     assert_eq!(
         visited,
-        ["library", "shelf", "toolbar", "grid"]
+        ["shelf", "toolbar", "grid"]
             .into_iter()
             .collect(),
         "{path:?}"

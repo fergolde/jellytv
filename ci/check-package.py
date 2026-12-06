@@ -809,9 +809,9 @@ def check_tracked_resources(expect_title: str) -> list:
         check(set(d) == LOCALIZED_KEYS,
               f"{loc}/appinfo.json carries exactly {sorted(LOCALIZED_KEYS)} (saw {sorted(d)})")
         # The title is the BRAND, not a string to translate: TRADEMARKS.md reserves it, and LG's
-        # own listing shows it verbatim. A translated one here would also silently un-badge a
-        # flavoured install's tile, which is why `mkipk.stage_resources` reapplies the suffix
-        # rather than trusting whatever is written in the tree.
+        # own listing shows it verbatim. A translated one here would also silently un-name a
+        # flavoured install's tile, which is why `mkipk.stage_resources` reapplies the flavour's
+        # title (`flavor.localized_title`) rather than trusting whatever is written in the tree.
         check(d.get("title") == expect_title,
               f"{loc}/appinfo.json title is the untranslated brand ({expect_title!r})")
         desc = d.get("appDescription", "")
@@ -1495,13 +1495,18 @@ for loc in staged_locales:
     staged_loc = json.loads((staged_res / loc / "appinfo.json").read_text(encoding="utf-8"))
     check(set(staged_loc) == LOCALIZED_KEYS,
           f"staged {loc}/appinfo.json carries exactly {sorted(LOCALIZED_KEYS)} (saw {sorted(staged_loc)})")
-    # THE flavour assertion, and the only one that can fail for the debug package alone: a localized
-    # descriptor overrides the top-level one, so a tile reading `PlxNative debug` in English and
-    # `PlxNative` in Korean is two installs that cannot be told apart on a Korean set.
+    # THE flavour assertion: a localized descriptor overrides the top-level one, so a tile reading
+    # `Native Jelly debug` in English and `Native Jelly` in Korean is two installs that cannot be
+    # told apart on a Korean set — and a set whose English tile says `JellyTV` must not fall back to
+    # `Native Jelly` in ANY locale (`jellytv` is a flavour with its own brand rather than a badge,
+    # which is `flavor.localized_title`'s second shape).
     check(staged_loc.get("title") == appinfo["title"],
           f'staged {loc}/appinfo.json title == the staged top-level title ({appinfo["title"]!r})')
     if loc in tracked_locales:
         tracked_loc = json.loads((ROOT / "pkg/resources" / loc / "appinfo.json").read_text(encoding="utf-8"))
+        check(staged_loc.get("title") == flavor.localized_title(tracked_loc.get("title", ""), FLAVOR or "stable"),
+              f'staged {loc}/appinfo.json title is what `flavor.localized_title` says this flavour '
+              f'wears ({flavor.localized_title(tracked_loc.get("title", ""), FLAVOR or "stable")!r})')
         check(staged_loc.get("appDescription") == tracked_loc.get("appDescription"),
               f"staged {loc}/appinfo.json appDescription is the tracked translation, unchanged")
 

@@ -11,8 +11,9 @@ Why Python rather than tar flags: the flags differ irreconcilably between GNU ta
 tarfile gives both hosts the same bytes with no branching.
 
 WHICH INSTALL a package is for comes from `$FLAVOR` (see `ci/flavor.py`): unset or `stable` builds
-the app users install, `debug` builds `com.sostk.nativejelly.debug`, which sits beside it on the same
-television. Every id in the archive — the control `Package:`, `packageinfo.json`, the staged
+the app users install, `debug` builds `com.sostk.nativejelly.debug` and `jellytv`
+`com.sostk.nativejelly.jellytv`, each of which sits beside it on the same television. Every id in
+the archive — the control `Package:`, `packageinfo.json`, the staged
 `applications/<id>/` directory and the `.ipk` filename — comes from that one transform, and the
 directory is additionally what the installed binary reads to learn which install it is
 (`paths::app_id`). They are asserted equal here and again in `ci/check-package.py`.
@@ -217,15 +218,17 @@ def stage_resources(repo: Path, data: Path, app: dict) -> list:
     `appDescription` belong in one — `ci/check-package.py` gates that, because a full copy would put
     the version and the id in a file `ci/bump-version.py` has never heard of.
 
-    THE FLAVOUR SUFFIX IS REAPPLIED HERE, and it is the whole reason this is a transform rather than
-    a copy. `flavor.appinfo_for` renames a flavoured install's tile `PlxNative debug` precisely so
-    two tiles are not a coin flip; a localized descriptor carrying the bare tracked title would
-    override that back to `PlxNative` the moment the set was switched to Korean — restoring the
-    ambiguity in exactly the locale nobody developing this app is looking at.
+    THE FLAVOURED TITLE IS REAPPLIED HERE, and it is the whole reason this is a transform rather
+    than a copy. `flavor.appinfo_for` renames a flavoured install's tile (`PlxNative debug`,
+    `JellyTV`) precisely so two tiles are not a coin flip; a localized descriptor carrying the bare
+    tracked title would override that back to `PlxNative` the moment the set was switched to
+    Korean — restoring the ambiguity in exactly the locale nobody developing this app is looking
+    at.
 
-    The suffix is read off the transform's OUTPUT rather than re-derived from `flavor.FLAVORS`,
-    so there is still only one place that decides what a flavoured title looks like. If that rule
-    ever stops being a suffix, the assertion below fails loudly instead of silently mislabelling.
+    WHICH SHAPE the title takes is `flavor.localized_title`'s decision, not this file's: a BADGED
+    flavour appends its badge to the locale's own title, while a flavour with its own brand
+    (`JellyTV`) replaces it outright. Reading that rule from one function is what keeps this
+    transform, `ci/check-package.py` and `appinfo_for` from drifting into three answers.
     """
     src = repo / "pkg" / "resources"
     dest = data / "usr" / "palm" / "applications" / app["id"] / "resources"
@@ -235,11 +238,7 @@ def stage_resources(repo: Path, data: Path, app: dict) -> list:
         shutil.rmtree(dest)
     if not src.is_dir():
         return []
-    base_title = json.loads((repo / "pkg" / "appinfo.json").read_text())["title"]
-    if not app["title"].startswith(base_title):
-        raise SystemExit(f"flavour title {app['title']!r} is not {base_title!r} plus a suffix — "
-                         "stage_resources can no longer reapply it; see ci/flavor.py")
-    suffix = app["title"][len(base_title):]
+    flav = os.environ.get("FLAVOR", "stable")
     locales = []
     for loc_dir in sorted(p for p in src.iterdir() if p.is_dir()):
         f = loc_dir / "appinfo.json"
@@ -256,7 +255,7 @@ def stage_resources(repo: Path, data: Path, app: dict) -> list:
         # Rewritten rather than copied, so the staged bytes are this script's output on every host:
         # `ensure_ascii=False` keeps the translations readable in the archive, UTF-8 with no BOM is
         # LG's stated requirement for non-Latin text, and the key order is the input file's.
-        body = json.dumps({**loc, "title": loc["title"] + suffix},
+        body = json.dumps({**loc, "title": flavor.localized_title(loc["title"], flav)},
                           ensure_ascii=False, indent=2) + "\n"
         (out_dir / "appinfo.json").write_bytes(body.encode("utf-8"))
         locales.append(loc_dir.name)

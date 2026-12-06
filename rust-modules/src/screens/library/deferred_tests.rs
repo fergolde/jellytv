@@ -216,9 +216,9 @@ fn newest_section_replaces_old_grid_work_and_commits_only_the_last_section() {
         ScreenEvent::App(AppMsg::LibrarySelect(fixture.address(1))),
     );
     assert_eq!(
-        page.view_section(&fixture.cx()),
+        page.pending.section().map(|section| section.index),
         Some(1),
-        "chrome acknowledges the newest press immediately"
+        "the page books the newest section press immediately, ahead of its listing"
     );
     assert!(page.page_fade.is_swapping());
     assert_eq!(fixture.flush(&mut page), vec![true]);

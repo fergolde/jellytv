@@ -255,41 +255,13 @@ fn shows_requested_before_discovery_stays_loading_and_never_fetches_the_foreign_
     assert!((0..12).all(|i| fixture.listing.view().item(i).unwrap().kind == 1));
 }
 
-/// **C1** (`bibliotecas-carpetas-pills`, *Correcciones*): the library screen's own row of library
-/// pills carries no overflow control, and so no way into a second list of the same libraries —
-/// the strip above every page already names each one (S1/S5), and the `+N` pill's Sources menu
-/// was that second list (L1/L7).
+/// A section selection that arrives from OUTSIDE the page (`AppMsg::LibrarySelect` — the strip
+/// pill above every library since the in-page row was removed, spec `bibliotecas-carpetas-pills`
+/// ronda 3 A) still books the section transaction, so the strip and the page cannot drift apart.
 #[test]
-fn the_library_row_offers_no_overflow_control_into_a_sources_menu() {
+fn an_external_selection_books_the_section_transaction() {
     let _guard = nj_base::testlock::serial();
     let fixture = Fixture::new(12, 12, 0);
-    let mut page = fixture.screen();
-    page.initial = false;
-    let mut engine = FocusEngine::new();
-    let pills = page.libraries.clone();
-    assert!(pills.len() < 12, "the fixture must overflow, or this grades nothing");
-    assert!(
-        pills.iter().all(|(_, section)| *section < 12),
-        "every pill names a directory section, never an overflow control: {pills:?}"
-    );
-    for (elem, section) in &pills {
-        engine.set(OWNER, page.key(*elem), Some(LIBRARY_GROUP), By::Restore);
-        let effects = fixture.step(&mut page, &mut engine, ScreenEvent::Activate(*elem));
-        assert!(
-            !effects
-                .iter()
-                .any(|effect| matches!(effect, AppFx::Library(LibraryReq::Menu { .. }))),
-            "the pill for section {section} opened a menu"
-        );
-    }
-}
-
-/// A section selection that arrives from OUTSIDE the row (`AppMsg::LibrarySelect`) seats the row
-/// on it once, and a same-selection metadata refresh does not leash the cursor.
-#[test]
-fn an_external_selection_reseats_the_library_row_once_not_on_metadata_refresh() {
-    let _guard = nj_base::testlock::serial();
-    let mut fixture = Fixture::new(12, 12, 0);
     let mut page = fixture.screen();
     page.initial = false;
     let mut engine = FocusEngine::new();
@@ -313,59 +285,6 @@ fn an_external_selection_reseats_the_library_row_once_not_on_metadata_refresh() 
     );
     assert!(effects.iter().any(|effect| matches!(effect, AppFx::Store(_, StoreCmd::Browse(
         BrowseCmd::Addressed { target: actual, work: LibraryWork::Commit { select: true, .. } })) if *actual == target)));
-    fixture.publish(2, 12);
-    fixture.step(
-        &mut page,
-        &mut engine,
-        ScreenEvent::StoreChanged(StoreId::Browse.ord(), 1),
-    );
-    let selected = page
-        .libraries
-        .iter()
-        .position(|(_, index)| *index == 2)
-        .unwrap();
-    assert!(
-        selected > 0,
-        "a first-slot fallback must not accidentally satisfy this test"
-    );
-    let wanted = page.key(page.libraries[selected].0);
-    fixture.step(
-        &mut page,
-        &mut engine,
-        ScreenEvent::Tick(Tick {
-            ms: 96,
-            dt_us: 16_000,
-        }),
-    );
-    assert_eq!(
-        engine.current(OWNER),
-        Some(wanted),
-        "the row must seat the library an external selection named"
-    );
-    // A pill that is NOT the selected library: a refresh of the same section must leave the
-    // reader's cursor on the pill they moved it to.
-    let elsewhere = page.key(page.libraries[0].0);
-    assert!(page.libraries[0].1 != 2, "the fixture must offer a pill off the selection");
-    engine.set(OWNER, elsewhere, Some(LIBRARY_GROUP), By::Dir);
-    fixture.publish(2, 24);
-    fixture.step(
-        &mut page,
-        &mut engine,
-        ScreenEvent::StoreChanged(StoreId::Browse.ord(), 2),
-    );
-    fixture.step(
-        &mut page,
-        &mut engine,
-        ScreenEvent::Tick(Tick {
-            ms: 112,
-            dt_us: 16_000,
-        }),
-    );
-    assert_eq!(
-        engine.current(OWNER),
-        Some(elsewhere),
-        "same-selection refresh must not leash the cursor"
-    );
 }
 
 /// The RED key, in the raw pair a webOS `SDL_KeyboardEvent` carries: `sym` 0 and the wcode the
@@ -483,11 +402,10 @@ fn source_controls_and_document_groups_match_bare_shelves_full_and_failed_conten
         (0, 0, 0, false),
         (2, 0, 2, false),
         (2, 12, 2, false),
-        // A SINGLE favourite (issue #100/#165) never contributes a selector group any more —
-        // `SectionView` carries no ownership bit to make it ambiguous, see
-        // `screens/library/tests.rs`'s `a_single_favourite_library_draws_no_selector`. This tuple
-        // keeps the 1-library case in the census below, now asserting its ABSENCE rather than its
-        // presence.
+        // The favourite COUNT cannot change the census any more: the in-page library row is gone
+        // (spec `bibliotecas-carpetas-pills` ronda 3 A), so one pinned library and two produce the
+        // same document. This tuple keeps that invariance in the table rather than dropping the
+        // case it used to cover.
         (1, 12, 0, false),
         (2, 0, 2, true),
     ] {
@@ -504,9 +422,6 @@ fn source_controls_and_document_groups_match_bare_shelves_full_and_failed_conten
         let mut groups = Vec::new();
         page.groups(&fixture.cx(&engine), &mut groups);
         let mut expected = Vec::new();
-        if libraries > 1 {
-            expected.push(LIBRARY_GROUP);
-        }
         expected.extend(page.shelves.iter().map(|shelf| shelf.group));
         assert_eq!(page.shelves.len(), shelves);
         // An empty answer keeps the heading row (its TYPE chip leaves the empty listing); only a
@@ -765,7 +680,6 @@ fn a_shelf_landing_never_moves_a_restored_seat_at_the_head() {
     };
     fixture.step(&mut page, &mut engine, ScreenEvent::Mount);
     frames(&fixture, &mut page, &mut engine, 3);
-    assert!(page.libraries.is_empty(), "one library per kind draws no selector");
     assert_eq!(engine.current(OWNER), Some(page.key(TYPE)));
     fixture.direction(&mut page, &mut engine, Dir::Right);
     assert_eq!(engine.current(OWNER), Some(page.key(SORT)));

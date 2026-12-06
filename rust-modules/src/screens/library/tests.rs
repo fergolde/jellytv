@@ -738,15 +738,16 @@ fn published_library_projection_and_layout_enter_canonical_state() {
     page.target_layout.rows += 1;
     assert_ne!(prior, hash(&page), "target document geometry determines reveal and placement");
     let prior = hash(&page);
-    page.libraries.push((crate::ui::dispatch::STRIP_BASE, 1));
-    assert_ne!(prior, hash(&page), "bounded favorite window determines available controls");
-    let prior = hash(&page);
     page.readout = Readout::Failed;
     assert_ne!(prior, hash(&page), "failure control availability is logical state");
 }
 
+/// Paint-only motion is still canonical state: the page ground's held target and spring velocity
+/// influence later frames even when two grounds currently draw the same colours. (The library
+/// row's own capsule and control springs, which this test used to cover, went with the row —
+/// spec `bibliotecas-carpetas-pills` ronda 3 A.)
 #[test]
-fn library_capsule_and_control_motion_enter_canonical_state() {
+fn library_ground_motion_enters_canonical_state() {
     let hash = |page: &LibraryScreen| {
         let mut c = Canon::new();
         page.write(&mut c);
@@ -754,12 +755,8 @@ fn library_capsule_and_control_motion_enter_canonical_state() {
     };
     let mut page = LibraryScreen::new(ENTRY, InstanceId(19), SecKind::Movie);
     let initial = hash(&page);
-    page.library_capsules.update(0, 0, |_| Some((120.0, 180.0)),
-        crate::ui::widgets::SelMark::Travels, 0.016);
-    let capsule = hash(&page);
-    assert_ne!(initial, capsule, "held capsule geometry affects subsequent frames");
-    page.library_pop.step(Some(0), 0.016);
-    assert_ne!(capsule, hash(&page), "control focus and spring velocity affect subsequent frames");
+    page.ground.key(Some([[0.1, 0.2, 0.3]; 4]), crate::ui::widgets::PageGround::CARD_W, 0.016);
+    assert_ne!(initial, hash(&page), "held ambient geometry affects subsequent frames");
 }
 
 #[test]
@@ -795,12 +792,13 @@ fn pending_semantic_commits_change_the_library_state_hash() {
     }
 }
 
-// `pub(super)`, not private: `selector_matrix_tests.rs` (a sibling test module) reuses this
-// harness wholesale rather than duplicating it, per the guide at the top of that file.
-pub(super) struct Fixture {
+// Not `pub(super)`: every sibling test module carries its own harness (`navigation_tests.rs`,
+// `deferred_tests.rs`, `status_contract_tests.rs`, …). The `include!`d submodules below
+// (`mod type_tests { include!(…) }`) are DESCENDANTS of this one and see it as usual.
+struct Fixture {
     stores: Option<crate::stores::Stores>,
     listing: crate::stores::browse::ListingSnapshot,
-    pub(super) directory: crate::stores::browse::DirectorySnapshot,
+    directory: crate::stores::browse::DirectorySnapshot,
     hubs: crate::stores::browse::HubsSnapshot,
     measure: FixtureMeasure,
 }
@@ -1247,10 +1245,13 @@ fn sort_chosen_during_section_fade_commits_to_the_incoming_library() {
     let mut output = Vec::new();
     let mut present = nj_machine::present::Present::new();
     let mut fx = Effects::new(&mut output, MachineId::Instance(InstanceId(19)), &mut present);
-    page.activate(page.libraries[1].0, false, &fixture.cx(None), &mut fx);
+    let incoming = SectionAddress { epoch: 1, sid, section: 2 };
+    // The section choice now arrives only from OUTSIDE the page — the strip pill above it — so the
+    // screen's own `LibrarySelect` arm is the entry point (`activate`'s library-pill branch is gone
+    // with the in-page row, spec `bibliotecas-carpetas-pills` ronda 3 A).
+    page.step(&ScreenEvent::App(AppMsg::LibrarySelect(incoming)), &fixture.cx(None), &mut fx);
     page.activate(SORT, false, &fixture.cx(None), &mut fx);
     drop(fx);
-    let incoming = SectionAddress { epoch: 1, sid, section: 2 };
     let target = output.iter().find_map(|effect| match &effect.fx {
         Fx::App(AppFx::Library(LibraryReq::Menu { target, .. })) => Some(*target), _ => None,
     }).unwrap();
@@ -1267,69 +1268,43 @@ fn sort_chosen_during_section_fade_commits_to_the_incoming_library() {
         }))) if *target == incoming && key == "titleSort")), "leaving flushes selection and semantic sort in one addressed store command");
 }
 
-/// Issue #100/#165: a Guest or managed profile's own household server always arrives from
-/// `/resources` with `owned: false` (`plex/account.rs:1128-1157`), so on such a profile EVERY
-/// section it sees would once have read as `borrowed`. The 0.6.x server picker's old singleton
-/// exception — carried forward wholesale into the restructure by `3c2de7ad` — read that as "still
-/// ambiguous" and left the legacy `Library · <name> ⌄` chip up, opening the old Sources popover.
-/// That is exactly the symptom the owner saw on a real TV's TV Shows page under `--guest`, and
-/// exactly the gap the maintainer named on #100: "the picker only handles multiple servers, not
-/// multiple libraries per section."
+/// **The in-page library row is GONE** (spec `bibliotecas-carpetas-pills`, ronda 3 A, L7: "tienes
+/// que quitar el submenu de donde aparezca, ya tenemos el menu superior con todas las librerias").
+/// The strip above every page already names each library as its own pill (S1/S5), so a second list
+/// of the same libraries below the chips was redundant — and it is what the owner read as a
+/// submenu on every library but Shows.
 ///
-/// The fix is stronger than "ownership no longer decides this": `SectionView` carries no
-/// ownership bit at all any more, so there is nothing left FOR ownership to decide — a lone
-/// favourite clears the selector unconditionally, on every profile, because the published view
-/// has no field left to ask the old exception's question. Before the `borrowed` field's deletion
-/// this test proved the weaker claim by looping over `[true, false]`; with the field gone the loop
-/// has nothing to vary, so this now asserts the one remaining case directly.
+/// The fixture carries TWO pinned favourites of the current kind, which is exactly the case the
+/// old code reserved the band for (`self.libraries` was populated only at 2+ candidates), so every
+/// assertion below fails on the previous behaviour rather than passing vacuously.
 #[test]
-fn a_single_favourite_library_draws_no_selector() {
+fn the_page_reserves_no_band_for_a_library_row() {
     let _guard = nj_base::testlock::serial();
-    let mut fixture = Fixture::new();
-    fixture.directory = crate::browse::view::DirectorySnapshot::fixture(1, 0, vec![
-        crate::browse::view::SectionView { sid: Some(crate::catalog::ServerId::from_raw(0)), key: 1,
-            kind: SecKind::Movie, row: crate::browse::SrcRow { section: 0, title: "Cinema".into(),
-                pinned: true, current: true, ..Default::default() } }]);
+    let sid = crate::catalog::ServerId::from_raw(0);
+    let mut fixture = Fixture::shelves(&["s0"], 4);
+    fixture.directory = crate::browse::view::DirectorySnapshot::fixture(1, 0, (0..2).map(|i|
+        crate::browse::view::SectionView { sid: Some(sid), key: i as i64 + 1, kind: SecKind::Movie,
+            row: crate::browse::SrcRow { section: i, title: format!("Library {i}"), pinned: true,
+                current: i == 0, ..Default::default() } }).collect());
     let page = fixture.screen();
-    assert!(page.libraries.is_empty(), "a lone favourite must clear the selector");
-    assert!(!page.layout.libraries, "no row height is reserved for it");
+    assert_eq!(page.shelves.len(), 1);
+    assert_eq!(page.layout.first(), Some(Block::Shelf(0)),
+        "the document head is the first shelf, not a library row");
+    assert_eq!(page.layout.shelf_origin(0), 0.0, "the first shelf heads the document");
     let cx = fixture.cx(None);
     let mut groups = Vec::new();
     page.groups(&cx, &mut groups);
-    assert!(!groups.iter().any(|group| group.id == LIBRARY_GROUP),
-        "no selector focus group is offered");
+    assert!(!groups.iter().any(|group| group.elem == ElemKind::Control && group.extent.y == CONTENT_TOP),
+        "no control row is offered in the band above the shelves");
     let mut draw = DrawFrame::new(&cx, crate::ui::Painter::root());
     page.record_stops(&mut draw);
     let stops = draw.into_stops();
-    assert!(!stops.iter().any(|stop| region_of_elem(stop.key.elem) == Some(KeyRegion::Library)),
-        "no pointer stop is registered for the selector row");
-}
-
-#[test]
-fn favorite_library_row_uses_shared_strip_geometry_and_incoming_type() {
-    let _guard = nj_base::testlock::serial();
-    let mut fixture = Fixture::new();
-    let sid = crate::catalog::ServerId::from_raw(0);
-    fixture.directory = crate::browse::view::DirectorySnapshot::fixture(1, 0, (0..4).map(|i|
-        crate::browse::view::SectionView { sid: Some(sid), key: i as i64 + 1,
-            kind: if i < 2 { SecKind::Movie } else { SecKind::Show },
-            row: crate::browse::SrcRow { section: i, title: format!("Library {i}"), pinned: true,
-                current: i == 0, ..Default::default() } }).collect());
-    let mut page = fixture.screen();
-    let cx = fixture.cx(None);
-    let lays = crate::ui::widgets::strip_layout_measured(["Library 0".into(), "Library 1".into()].into_iter(),
-        MARGIN_X + crate::ui::widgets::STRIP_PAD, crate::ui::theme::size::BODY,
-        crate::ui::widgets::STRIP_GAP_WIDE, cx.measure);
-    for (i, lay) in lays.iter().enumerate() {
-        let expected = crate::ui::widgets::strip_pill_rect(lay, CONTENT_TOP, crate::ui::widgets::StatusOverlay::CTRL_H);
-        let actual = page.library_rect(i, &cx);
-        assert_eq!([actual.x, actual.y, actual.w, actual.h], [expected.x, expected.y, expected.w, expected.h]);
+    assert!(!stops.is_empty(), "the shelves and the heading row still take pointer stops");
+    for stop in &stops {
+        assert!(page.place(&stop.key.elem, &cx, At::Drawn).is_some(),
+            "every recorded stop is still a card or control the page places (nothing is left \
+             over from the removed library row)");
     }
-    page.pending.request_section(SectionTarget { epoch: 1, index: 3,
-        identity: LibrarySectionIdentity { sid, key: 4 }, kind: SecKind::Show });
-    page.sync(&cx);
-    assert_eq!(page.libraries.iter().map(|(_, section)| *section).collect::<Vec<_>>(), vec![2, 3],
-        "the favorite row must not keep movie libraries beneath the incoming Shows type");
 }
 
 #[test]
@@ -1389,64 +1364,6 @@ fn shelf_publication_request_distinguishes_page_fade_from_grid_fade_and_head_foc
     assert_eq!(request(&mut page), (false, false), "the outgoing page remains visible until the fade floor");
     page.page_fade.mount();
     assert_eq!(request(&mut page), (true, false), "only the full-page fade permits publication away from the head");
-}
-
-/// **The page glyph and the Library's own live tab strip never overlap.** They used to (measured
-/// 254-216 = 38px, `status.rs`'s own comment: "the Library keeps its chrome live ABOVE the
-/// read-out" while the glyph box sat fixed at 216..328, anchor 372) whenever a failed section's
-/// page still carried other, populated tabs; with the anchor at 540 the natural box starts at 384,
-/// clear of the strip with room to spare. `status_overlay` still passes `glyph_ceiling` at the tab strip's
-/// bottom (`CONTENT_TOP..CONTENT_TOP+CTRL_H` = library/layout's `CONTENT_TOP` =
-/// `ui::consts::GRID_TOP_Y` = 194, height `StatusOverlay::CTRL_H` = 60, so screen y 194..254)
-/// whenever `self.libraries` — the tabs — is non-empty, and `StatusOverlay::glyph_rect` would shrink
-/// the glyph box to clear it rather than let the two overlap. At this anchor it never has to: with
-/// or without a live strip the glyph draws at its natural, unshrunk 384..496 box.
-#[test]
-fn the_page_glyph_and_the_librarys_live_tab_strip_never_overlap() {
-    use crate::ui::widgets::StatusOverlay;
-    let _guard = nj_base::testlock::serial();
-    let tab_strip_bottom = CONTENT_TOP + StatusOverlay::CTRL_H;
-    assert_eq!(tab_strip_bottom, 254.0, "the tab strip band moved — re-measure the fix against it");
-
-    // A live strip: two pinned sections of the current kind. `favorite_sections_for` only
-    // populates `self.libraries` for 2+ candidates (see
-    // `favorite_library_row_uses_shared_strip_geometry_and_incoming_type` above; a single
-    // favourite clears it), so this is the minimal fixture that actually turns the strip on.
-    let sid = crate::catalog::ServerId::from_raw(0);
-    let sections = vec![
-        crate::browse::view::SectionView { sid: Some(sid), key: 1, kind: SecKind::Movie,
-            row: crate::browse::SrcRow { section: 0, title: "Cinema".into(), pinned: true, current: true, ..Default::default() } },
-        crate::browse::view::SectionView { sid: Some(sid), key: 2, kind: SecKind::Movie,
-            row: crate::browse::SrcRow { section: 1, title: "Anime".into(), pinned: true, ..Default::default() } },
-    ];
-    let mut fixture = Fixture::new();
-    fixture.directory = crate::browse::view::DirectorySnapshot::fixture(1, 0, sections);
-    fixture.listing = fixture.listing.clone().with_fetch(SecFetch::Failed, -1);
-    let page = fixture.screen();
-    assert_eq!(page.readout, Readout::Failed);
-    assert!(!page.libraries.is_empty(), "fixture must actually produce a live tab strip, or this test proves nothing");
-    let cx = fixture.cx(Some(page.key(RETRY)));
-    let (caption, reason) = page.status_text(&cx);
-    let overlay = page.status_overlay(&cx, &caption, reason.as_deref());
-    let glyph = overlay.glyph_frame().expect("a live strip never omits the glyph at this anchor");
-    assert!(glyph.y >= tab_strip_bottom + StatusOverlay::GLYPH_CEILING_MARGIN,
-        "the glyph box (top y={}) must start clear of the tab strip's bottom (y={tab_strip_bottom})", glyph.y);
-    assert_eq!(glyph.h, StatusOverlay::GLYPH_SIZE, "the anchor sits low enough that the strip no longer reaches \
-        the glyph, so a live strip costs it nothing — the ceiling is only a guard now");
-
-    // No live strip (`Fixture::new`'s single, un-favourited-enough section clears
-    // `self.libraries`): the glyph is unaffected, at its natural, unshrunk position.
-    let mut solo = Fixture::new();
-    solo.listing = solo.listing.clone().with_fetch(SecFetch::Failed, -1);
-    let page = solo.screen();
-    assert!(page.libraries.is_empty(), "fixture must NOT have a live strip, or this half proves nothing");
-    let cx = solo.cx(Some(page.key(RETRY)));
-    let (caption, reason) = page.status_text(&cx);
-    let overlay = page.status_overlay(&cx, &caption, reason.as_deref());
-    let glyph = overlay.glyph_frame().expect("no ceiling at all must never omit the glyph");
-    assert_eq!(glyph.y, StatusOverlay::FULL_ANCHOR_TOP - StatusOverlay::GLYPH_GAP - StatusOverlay::GLYPH_SIZE,
-        "without a live strip the glyph keeps its natural, unshrunk position");
-    assert_eq!(glyph.h, StatusOverlay::GLYPH_SIZE, "without a live strip the glyph keeps its natural, unshrunk size");
 }
 
 mod type_tests { include!("type_tests.rs"); }

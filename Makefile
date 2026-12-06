@@ -93,15 +93,18 @@ tv-lock-require:
 
 # --- WHICH INSTALL: the FLAVOR axis --------------------------------------------------------
 #
-# Three builds live on one television: `stable` is the app users get (`com.sostk.nativejelly`, the id
-# in every release, manifest and channel listing); `debug` is the day-to-day developer build
-# beside it (`com.sostk.nativejelly.debug`) with its own launcher tile, its own sign-in and its own
-# runtime files; `nightly` (`com.sostk.nativejelly.nightly`) is a third install beside both — same
-# per-flavour shape (own tile, own sign-in, own runtime root) but ALWAYS a RELEASE=1 build (see
-# `release-guard` below), with its own bumped package version and a dated reported version
-# (`rust-modules/build.rs::emit_version`'s `NJ_CHANNEL=nightly` arm). webOS keys everything — the
-# install directory, SAM's launch/closeByAppId, the LS2 role file — on that id, so distinct ids are
-# distinct apps that cannot touch each other.
+# Up to four builds live on one television: `stable` is the app users get
+# (`com.sostk.nativejelly`, the id in every release, manifest and channel listing); `debug` is the
+# day-to-day developer build beside it (`com.sostk.nativejelly.debug`) with its own launcher tile,
+# its own sign-in and its own runtime files; `nightly` (`com.sostk.nativejelly.nightly`) is a third
+# install beside both — same per-flavour shape (own tile, own sign-in, own runtime root) but ALWAYS
+# a RELEASE=1 build (see `release-guard` below), with its own bumped package version and a dated
+# reported version (`rust-modules/build.rs::emit_version`'s `NJ_CHANNEL=nightly` arm); and
+# `jellytv` (`com.sostk.nativejelly.jellytv`) is the same shipped build under its own product
+# identity — tile `JellyTV`, own sign-in, own runtime root, the tracked version — so it installs
+# beside the official one instead of overwriting it (`make FLAVOR=jellytv RELEASE=1 ipk`). webOS
+# keys everything — the install directory, SAM's launch/closeByAppId, the LS2 role file — on that
+# id, so distinct ids are distinct apps that cannot touch each other.
 #
 # THE DEFAULT IS `debug`, IN THIS TRACKED FILE, and that is a deliberate asymmetry rather than a
 # preference. Every command in this repo's muscle memory, every skill recipe and every harness
@@ -169,8 +172,8 @@ EVENTLOG     = $(RUNDIR)/nativejelly-events.log
 # the other install's FIFO. `capture::default_port` is the same rule in Rust; ci/flavor.py's
 # selftest compares them. Nightly was the third flavour that comment warned about: "stable, or one
 # higher" stopped being a rule with three installs, so each flavour now gets its own explicit slot
-# instead of a wildcard — stable 8910, debug 8911, nightly 8912.
-APPPORT      = $(if $(filter stable,$(FLAVOR)),8910,$(if $(filter nightly,$(FLAVOR)),8912,8911))
+# instead of a wildcard — stable 8910, debug 8911, nightly 8912, jellytv 8913.
+APPPORT      = $(if $(filter stable,$(FLAVOR)),8910,$(if $(filter nightly,$(FLAVOR)),8912,$(if $(filter jellytv,$(FLAVOR)),8913,8911)))
 
 # The default goal, stated rather than inherited. Make takes the FIRST target in the file, and the
 # seven query targets below are the first ones now — so a bare `make` printed the flavour and
@@ -1020,8 +1023,13 @@ TURBOJPEG_SO := $(firstword $(wildcard $(SYSROOT)/usr/lib/libturbojpeg.so.0.*))
 # under that name and fail an otherwise correct package.)
 APPINFO   = $(if $(filter stable,$(FLAVOR)),pkg/appinfo.json,pkg/.flavor/$(FLAVOR)/appinfo.json)
 # Each non-stable flavour wears its OWN badge — `pkg/dev/` (amber DEV) for debug, `pkg/nightly/`
-# (grey NIGHTLY) for nightly — because all three tiles sit side by side in one launcher.
-ICONDIR   = $(if $(filter nightly,$(FLAVOR)),pkg/nightly,pkg/dev)
+# (grey NIGHTLY) for nightly — because those tiles sit side by side in one launcher.
+#
+# JELLYTV is the one non-stable flavour that must NOT wear a badge: it is the shipped build under a
+# second name, so it takes the tracked artwork in `pkg/` itself (`pkg/icon.png`, `pkg/largeIcon.png`
+# — the same two files stable ships). `ICONDIR=pkg` is exactly that and needs no second copy of the
+# artwork, which is also why `tools/mkicons.py` gains nothing here: there is no fresh badge to cut.
+ICONDIR   = $(if $(filter nightly,$(FLAVOR)),pkg/nightly,$(if $(filter jellytv,$(FLAVOR)),pkg,pkg/dev))
 ICONS     = $(if $(filter stable,$(FLAVOR)),pkg/icon.png pkg/largeIcon.png,$(ICONDIR)/icon.png $(ICONDIR)/largeIcon.png)
 # `pkg/lab.json` is in this list ONLY under LAB=1, and it is the whole handoff between the two
 # halves of the Cloud Lab bridge: `tools/nativejelly-lab start` writes it (endpoint, session,

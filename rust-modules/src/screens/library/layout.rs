@@ -6,12 +6,10 @@ use crate::ui::theme;
 
 pub(super) const COLS: usize = 6;
 const EPISODE_COLS: usize = 4;
-pub(super) const MAX_LIBRARY_PILLS: usize = 8;
 pub(super) const MAX_SHELVES: usize = 12;
 pub(super) use crate::ui::poster_grid::{GridBand, MAX_GRID_BANDS};
 pub(super) const MAX_LETTERS: usize = 64;
 pub(super) const CONTENT_TOP: f32 = crate::ui::consts::GRID_TOP_Y;
-pub(super) const LIBRARY_ROW_H: f32 = crate::ui::widgets::StatusOverlay::CTRL_H + crate::ui::consts::CARD_DY + crate::ui::consts::TITLE_DY;
 pub(super) const GRID_HEAD_H: f32 = crate::ui::consts::TITLE_DY
     + crate::ui::consts::CARD_DY
     + 52.0
@@ -30,7 +28,6 @@ pub(super) const GRID_GAP: f32 =
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Block {
-    LibraryRow,
     Shelf(usize),
     Toolbar,
     Grid(usize),
@@ -39,7 +36,6 @@ pub(super) enum Block {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Layout {
-    pub libraries: bool,
     pub shelves: usize,
     pub rows: usize,
     pub grid_head: bool,
@@ -53,11 +49,11 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub(super) const SHAPE: &'static str = "LibraryLayout{libraries:bool,shelves:u32,rows:u32,grid_head:bool,status:bool,empty:bool,episodes:bool,pitches:[f32;12],grid_bands:[(row:u32,expansion:f32)]}";
+    pub(super) const SHAPE: &'static str = "LibraryLayout{shelves:u32,rows:u32,grid_head:bool,status:bool,empty:bool,episodes:bool,pitches:[f32;12],grid_bands:[(row:u32,expansion:f32)]}";
 
     pub(super) fn write(&self, c: &mut nj_machine::machine::Canon) {
-        let Self { libraries, shelves, rows, grid_head, status, empty, episodes, pitches, grid_bands } = self;
-        c.bool(*libraries).u32(*shelves as u32).u32(*rows as u32).bool(*grid_head).bool(*status).bool(*empty).bool(*episodes);
+        let Self { shelves, rows, grid_head, status, empty, episodes, pitches, grid_bands } = self;
+        c.u32(*shelves as u32).u32(*rows as u32).bool(*grid_head).bool(*status).bool(*empty).bool(*episodes);
         for pitch in pitches { c.f32(*pitch); }
         c.seq(grid_bands.iter().filter(|band| band.row != usize::MAX).count());
         for band in grid_bands.iter().filter(|band| band.row != usize::MAX) {
@@ -65,13 +61,12 @@ impl Layout {
         }
     }
 
-    pub(super) fn new(libraries: bool, shelf_pitches: &[f32], rows: usize, grid_head: bool) -> Self {
+    pub(super) fn new(shelf_pitches: &[f32], rows: usize, grid_head: bool) -> Self {
         let mut pitches = [crate::ui::consts::ROW_PITCH; MAX_SHELVES];
         for (to, from) in pitches.iter_mut().zip(shelf_pitches.iter().take(MAX_SHELVES)) {
             *to = *from;
         }
         Self {
-            libraries,
             shelves: shelf_pitches.len().min(MAX_SHELVES),
             rows,
             grid_head,
@@ -83,8 +78,8 @@ impl Layout {
         }
     }
 
-    pub(super) fn failed(libraries: bool, shelf_pitches: &[f32]) -> Self {
-        Self { status: true, ..Self::new(libraries, shelf_pitches, 0, false) }
+    pub(super) fn failed(shelf_pitches: &[f32]) -> Self {
+        Self { status: true, ..Self::new(shelf_pitches, 0, false) }
     }
 
     pub(super) fn with_episodes(self, episodes: bool) -> Self { Self { episodes, ..self } }
@@ -142,20 +137,16 @@ impl Layout {
         MARGIN_X + col as f32 * (style.w + style.gap)
     }
 
-    pub(super) fn library_h(&self) -> f32 {
-        if self.libraries { LIBRARY_ROW_H } else { 0.0 }
-    }
-
     pub(super) fn shelf_pitch(&self, index: usize) -> f32 {
         self.pitches.get(index).copied().unwrap_or(crate::ui::consts::ROW_PITCH)
     }
 
     pub(super) fn shelf_origin(&self, index: usize) -> f32 {
-        self.library_h() + self.pitches[..index.min(self.shelves)].iter().sum::<f32>()
+        self.pitches[..index.min(self.shelves)].iter().sum::<f32>()
     }
 
     pub(super) fn grid_block_top(&self) -> f32 {
-        self.library_h() + self.pitches[..self.shelves].iter().sum::<f32>()
+        self.pitches[..self.shelves].iter().sum::<f32>()
     }
 
     pub(super) fn grid_top(&self) -> f32 {
@@ -194,8 +185,7 @@ impl Layout {
     }
 
     pub(super) fn first(&self) -> Option<Block> {
-        if self.libraries { Some(Block::LibraryRow) }
-        else if self.shelves > 0 { Some(Block::Shelf(0)) }
+        if self.shelves > 0 { Some(Block::Shelf(0)) }
         else if self.status { Some(Block::Status) }
         else if self.grid_head { Some(Block::Toolbar) }
         else { None }
@@ -257,32 +247,6 @@ pub(super) fn rail_scroll_target(scroll: f32, drive: usize, n: usize) -> f32 {
         (drive - 1.0) * RAIL_PITCH, max)
 }
 
-/// The window of favourite pills the row draws: the one the selected library is in, sized to what
-/// the band holds, at most `cap` of them.
-///
-/// **There is no overflow control to reserve room for** (spec `bibliotecas-carpetas-pills` C1). The
-/// `+N` pill that used to stand in for the tail opened the Sources menu — a second list of the same
-/// libraries — and the strip above every page already names each one as its own pill, so the row
-/// simply shows the selected library beside as many neighbours as fit.
-pub(super) fn library_window(widths: &[f32], selected: usize, available: f32, gap: f32, cap: usize) -> (usize, usize) {
-    if widths.is_empty() || cap == 0 { return (0, 0); }
-    let total = widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
-    if widths.len() <= cap && total <= available { return (0, widths.len()); }
-    let selected = selected.min(widths.len() - 1);
-    for start in 0..=selected {
-        let mut width = 0.0;
-        let mut len = 0;
-        for &pill in widths.iter().skip(start).take(cap) {
-            let step = pill + if len == 0 { 0.0 } else { gap };
-            if len > 0 && width + step > available { break; }
-            width += step;
-            len += 1;
-        }
-        if selected < start + len { return (start, len); }
-    }
-    (selected, 1)
-}
-
 pub(super) fn shelf_pitch(landscape: bool, expanded: f32) -> f32 {
     let art = if landscape { crate::ui::card_row::RowStyle::EPISODE.h } else { CARD_H };
     crate::ui::consts::TITLE_DY + crate::ui::consts::CARD_DY + art
@@ -297,7 +261,7 @@ mod tests {
     #[test]
     fn all_rows_without_focus_use_the_shared_collapsed_band() {
         for episodes in [false, true] {
-            let layout = Layout::new(false, &[], 10_000, true).with_episodes(episodes);
+            let layout = Layout::new(&[], 10_000, true).with_episodes(episodes);
             let pitch = layout.card_h() + crate::ui::card_row::under_band(0.0)
                 + crate::ui::consts::UNDER_LABEL_AIR;
             assert!((layout.row_y(1, 0.0) - layout.row_y(0, 0.0) - pitch).abs() < 0.001);
@@ -308,7 +272,7 @@ mod tests {
     fn only_the_focused_all_row_reserves_its_caption_and_the_last_caption_fits() {
         use crate::ui::card_row::{BAND_OPEN, UNDER_LABEL_H};
         for episodes in [false, true] {
-            let compact = Layout::new(true, &[shelf_pitch(false, 0.0)], 40, true)
+            let compact = Layout::new(&[shelf_pitch(false, 0.0)], 40, true)
                 .with_episodes(episodes);
             for focused in [0, 3, 39] {
                 let layout = compact.with_grid_focus(Some(focused));
@@ -328,35 +292,32 @@ mod tests {
         }
     }
 
-    fn posters(libraries: bool, shelves: usize, rows: usize, grid_head: bool) -> Layout {
-        Layout::new(libraries, &vec![crate::ui::consts::ROW_PITCH; shelves], rows, grid_head)
+    fn posters(shelves: usize, rows: usize, grid_head: bool) -> Layout {
+        Layout::new(&vec![crate::ui::consts::ROW_PITCH; shelves], rows, grid_head)
     }
 
     #[test]
-    fn the_document_stacks_chip_then_shelves_then_the_grid() {
-        let bare = posters(false, 0, 40, true);
-        assert_eq!(bare.grid_block_top(), 0.0, "no chip, no shelves: the grid heads the page");
+    fn the_document_stacks_shelves_then_the_grid() {
+        let bare = posters(0, 40, true);
+        assert_eq!(bare.grid_block_top(), 0.0, "no shelves: the grid heads the page");
         assert_eq!(bare.grid_top(), GRID_HEAD_H, "…under its own heading row");
 
-        let chipped = posters(true, 0, 40, true);
-        assert_eq!(chipped.grid_block_top(), LIBRARY_ROW_H, "the chip's block leads");
-
-        let shelved = posters(true, 12, 40, true);
+        let shelved = posters(12, 40, true);
         assert_eq!(
             shelved.grid_block_top(),
-            LIBRARY_ROW_H + 12.0 * crate::ui::consts::ROW_PITCH,
+            12.0 * crate::ui::consts::ROW_PITCH,
             "twelve shelves push the grid exactly twelve pitches down"
         );
         // …and a shelf's own origin is the one Home hangs a shelf from, so `card_row` draws here
         // unchanged: heading at origin − TITLE_DY, cards at origin + CARD_DY
-        assert_eq!(shelved.shelf_origin(0), LIBRARY_ROW_H);
+        assert_eq!(shelved.shelf_origin(0), 0.0, "the first shelf heads the document");
         assert_eq!(
             shelved.shelf_origin(3) - shelved.shelf_origin(2),
             crate::ui::consts::ROW_PITCH
         );
 
         // a grid with nothing in it draws no heading and no control row, so the block IS the grid
-        let empty = posters(true, 2, 0, false);
+        let empty = posters(2, 0, false);
         assert_eq!(empty.grid_top(), empty.grid_block_top());
     }
 
@@ -367,8 +328,8 @@ mod tests {
     #[test]
     fn the_page_window_is_grid_local_whatever_is_above_the_grid() {
         let rows = 1667; // a 10k-item section
-        let flat = posters(false, 0, rows, true);
-        let deep = posters(true, 12, rows, true);
+        let flat = posters(0, rows, true);
+        let deep = posters(12, rows, true);
 
         // at each document's own head, both ask for row 0 — the bug was that only the flat one did
         assert_eq!(flat.visible_rows(0.0).0, 0);
@@ -394,7 +355,7 @@ mod tests {
     fn the_last_row_can_always_reach_its_own_caption() {
         for shelves in [0usize, 1, 12] {
             for rows in [1usize, 2, 40, 1667] {
-                let lay = posters(true, shelves, rows, true);
+                let lay = posters(shelves, rows, true);
                 let last = lay.row_reveal(rows - 1);
                 assert!(
                     last <= lay.max_scroll() + 0.001,
@@ -415,7 +376,7 @@ mod tests {
     /// wall of posters you walk down.
     #[test]
     fn row_snapping_targets_the_rows_own_top_edge() {
-        let lay = posters(false, 0, 40, true);
+        let lay = posters(0, 40, true);
         // **Row 0 is the canvas's own exception**: its target is the grid BLOCK's top, so the
         // heading and the two chips directly above it stay on screen. Snapping past them would
         // scroll away the count and the controls the moment focus entered the grid.
@@ -434,7 +395,7 @@ mod tests {
 
     #[test]
     fn six_column_grid_fills_only_the_reserved_content_band() {
-        let layout = posters(false, 0, 40, true);
+        let layout = posters(0, 40, true);
         assert_eq!(layout.cell_x(0), MARGIN_X);
         let right = layout.cell_x(COLS - 1) + layout.card_w();
         assert!((right - GRID_RIGHT).abs() < 0.01);
@@ -443,7 +404,7 @@ mod tests {
 
     #[test]
     fn episode_grid_fits_four_stills_before_the_rail_and_reveals_the_last_caption() {
-        let lay = posters(true, 2, 40, true).with_episodes(true);
+        let lay = posters(2, 40, true).with_episodes(true);
         assert_eq!(lay.cols(), 4);
         assert_eq!(lay.cell_x(0), MARGIN_X);
         assert!((lay.cell_x(lay.cols() - 1) + lay.card_w() - GRID_RIGHT).abs() < 0.01);
@@ -458,13 +419,13 @@ mod tests {
     }
 
     #[test]
-    fn document_stacks_favourite_row_shelves_and_grid() {
+    fn document_stacks_shelves_and_grid() {
         let portrait = shelf_pitch(false, 1.0);
         let landscape = shelf_pitch(true, 1.0);
-        let lay = Layout::new(true, &[portrait, landscape], 10, true);
-        assert_eq!(lay.shelf_origin(0), LIBRARY_ROW_H);
-        assert_eq!(lay.shelf_origin(1), LIBRARY_ROW_H + portrait);
-        assert_eq!(lay.grid_block_top(), LIBRARY_ROW_H + portrait + landscape);
+        let lay = Layout::new(&[portrait, landscape], 10, true);
+        assert_eq!(lay.shelf_origin(0), 0.0);
+        assert_eq!(lay.shelf_origin(1), portrait);
+        assert_eq!(lay.grid_block_top(), portrait + landscape);
         assert_eq!(lay.grid_top(), lay.grid_block_top() + GRID_HEAD_H);
         assert!(landscape < portrait);
     }
@@ -472,7 +433,7 @@ mod tests {
     #[test]
     fn page_window_is_grid_local_with_a_large_header() {
         let pitches = [shelf_pitch(false, 1.0); MAX_SHELVES];
-        let lay = Layout::new(true, &pitches, 80, true);
+        let lay = Layout::new(&pitches, 80, true);
         assert_eq!(lay.visible_rows(0.0), (0, 1), "the legacy window prefetches row zero above the grid");
         let at_grid = lay.row_reveal(8);
         let (lo, hi) = lay.visible_rows(at_grid);
@@ -483,7 +444,7 @@ mod tests {
     fn rows_per_screen_bounds_what_a_revealed_row_leaves_on_screen() {
         // The poster-gate scenes derive their targets from this: a row this far below the
         // revealed one (or below the document's head) must not be on screen at all.
-        let lay = posters(true, 2, 40, true);
+        let lay = posters(2, 40, true);
         let per = lay.rows_per_screen();
         assert!(per >= 2, "{per}");
         for row in [0, 8, 20] {
@@ -496,7 +457,7 @@ mod tests {
 
     #[test]
     fn last_row_caption_settles_inside_overscan() {
-        let lay = Layout::new(false, &[], 17, true);
+        let lay = Layout::new(&[], 17, true);
         let scroll = lay.row_reveal(16);
         let bottom = lay.row_y(16, scroll) + GRID_PITCH;
         assert!(bottom <= SCR_H - MARGIN_Y + 0.01, "{bottom}");
@@ -504,8 +465,9 @@ mod tests {
 
     #[test]
     fn restored_scroll_seats_the_block_it_displays() {
-        let lay = Layout::new(true, &[500.0, 360.0], 20, true);
-        assert_eq!(lay.seat_for_scroll(0.0, 12), Some(Block::LibraryRow));
+        let lay = Layout::new(&[500.0, 360.0], 20, true);
+        assert_eq!(lay.seat_for_scroll(0.0, 12), Some(Block::Shelf(0)),
+            "the document head is its first shelf — there is no library row above it");
         assert_eq!(lay.seat_for_scroll(lay.shelf_reveal(1), 12), Some(Block::Shelf(1)));
         assert_eq!(lay.seat_for_scroll(lay.row_reveal(12), 12), Some(Block::Grid(12)));
     }
