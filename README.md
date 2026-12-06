@@ -1,54 +1,53 @@
-# Native Jelly
+# JellyTV
 
-A fast, unofficial **Jellyfin client for LG webOS TVs**. Its interface is drawn natively on the TV's
-GPU, not in a web page, and video goes straight to the TV's own hardware decoder.
+> **Fork of [Native Jelly](https://github.com/sostk/native-jelly)** — the fast, unofficial Jellyfin
+> client for LG webOS TVs. JellyTV keeps its engine and adds per-library top-level navigation,
+> folder browsing for metadata-less libraries, and its own brand and app identity, so it installs
+> side by side with the official app. Upstream work (player, interface, architecture) belongs to
+> Native Jelly and, before it, to [PlxNative](https://github.com/GLinnik21/plx-native); see
+> [credits](docs/credits.md).
 
-Native Jelly is built on [PlxNative](https://github.com/GLinnik21/plx-native), the native Plex client
-by Gleb Linnik ([GLinnik21](https://github.com/GLinnik21)), and adapted for Jellyfin. Its player,
-interface and architecture are his work; see [credits](docs/credits.md).
+![JellyTV logo](assets/logo.jpg)
 
-![Native Jelly's home screen](docs/screenshots/home.jpg)
-
-[Website](https://sostk.github.io/native-jelly/) · [Install](docs/install-and-verify.md) ·
-[Latest release](https://github.com/sostk/native-jelly/releases/latest) ·
-[Troubleshooting](docs/troubleshooting.md) · [Support on Ko-fi](https://ko-fi.com/swastikpoudel)
+A fast, unofficial **Jellyfin client for LG webOS TVs**, with its own tile and name. Its interface
+is drawn natively on the TV's GPU, not in a web page, and video goes straight to the TV's own
+hardware decoder.
 
 ## Features
 
 - Sign in to your Jellyfin server; several users on one TV, each with their own picture
-- Home, Continue Watching, your libraries (movies, shows, mixed and home videos) and Search
+- Home, Continue Watching, Search, and **one pill per library** in the top strip
+- Libraries without downloaded metadata (documentaries, home videos, concerts…) list and play:
+  folder drill-down with unwatched counts, titles on every tile
 - Plays files directly when the TV can decode them; your server converts the rest
 - Audio the TV cannot decode (TrueHD, FLAC, LPCM) converted to Dolby Digital on the TV
 - DTS and Dolby TrueHD sent unchanged to an AV receiver or soundbar —
   [lossless audio](docs/lossless-audio.md)
 - Dolby Vision, HDR10, audio and subtitle track choice, styled subtitles, scrub previews, Up Next
+- **Red button**: focused item's detail in the library, Stats for nerds while playing
 - English, Spanish, Belarusian and Russian
 
 ## Install
 
-No root is needed. Install the `.ipk` from the
-[latest release](https://github.com/sostk/native-jelly/releases/latest) with the
-[Homebrew Channel](https://github.com/webosbrew/webos-homebrew-channel) or with Developer Mode and
-[dev-manager-desktop](https://github.com/webosbrew/dev-manager-desktop). Step by step, including how
-to check the download: [docs/install-and-verify.md](docs/install-and-verify.md).
+No root is needed. JellyTV uses its own app id (`com.sostk.nativejelly.jellytv`), so it installs
+**beside** Native Jelly rather than over it. Install the `JellyTV` `.ipk` with Developer Mode and
+[dev-manager-desktop](https://github.com/webosbrew/dev-manager-desktop), or sideload it with the
+[Homebrew Channel](https://github.com/webosbrew/webos-homebrew-channel) file installer. Step by step,
+including how to check the download: [docs/install-and-verify.md](docs/install-and-verify.md)
+(written for the upstream package; the flow is the same, only the file name differs).
 
-**Homebrew Channel:** Native Jelly is waiting for approval in the official catalogue
-([webosbrew/apps-repo#278](https://github.com/webosbrew/apps-repo/pull/278)). Until then, add the
-Native-Webos repository in Homebrew Channel → **Settings** → **Add repository**:
-
-```
-https://native-webos.github.io/webos-apps-repo/api/apps.json
-```
-
-Then find **Native Jelly** in the app list and install it; updates come through the same entry.
-[Step by step](docs/install-and-verify.md#add-the-native-webos-repository).
+Upstream releases, catalogue listing and support links live in the
+[original project](https://github.com/sostk/native-jelly):
+[Website](https://sostk.github.io/native-jelly/) ·
+[Latest release](https://github.com/sostk/native-jelly/releases/latest) ·
+[Troubleshooting](docs/troubleshooting.md) · [Support on Ko-fi](https://ko-fi.com/swastikpoudel)
 
 ## Will it work on my TV?
 
-Native Jelly starts on **webOS 4.0 and newer**. Video playback is verified on an LG C1 (2021,
-webOS 6) and reported by users on other 2021 sets; on other models it is only known to start. If you
-try it on another TV, please [tell us what happened](https://github.com/sostk/native-jelly/issues),
-whether it worked or not. Current limits are listed in each
+JellyTV starts on **webOS 4.0 and newer** (same baseline as upstream). Video playback is verified
+on an LG C1 (2021, webOS 6); on other models it is only known to start. If you try it on another
+TV, please [tell us what happened](https://github.com/fergolde/native-jelly/issues), whether it
+worked or not. Current upstream limits are listed in each
 [release note](https://github.com/sostk/native-jelly/releases/latest).
 
 ## Documentation
@@ -61,20 +60,21 @@ whether it worked or not. Current limits are listed in each
 | [Privacy](PRIVACY.md) | What the app sends, and to whom (crash reports and analytics are opt-in) |
 | [Building](docs/building.md) | Development environment, build and tests |
 | [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) | How to contribute, and how to report a vulnerability |
-| [Release notes](docs/release-notes/) | What changed in each version |
+| [Release notes](docs/release-notes/) | What changed in each version (upstream) |
 | [Credits](docs/credits.md) | PlxNative, third-party components, licence and trademarks |
 
 ## Support
 
-Native Jelly is free and open source. If it is useful to you, you can
-[support it on Ko-fi](https://ko-fi.com/swastikpoudel).
+JellyTV is free and open source. If it is useful to you, you can support the upstream project
+[on Ko-fi](https://ko-fi.com/swastikpoudel).
 
 ## Credits and licence
 
-Native Jelly is built on [PlxNative](https://github.com/GLinnik21/plx-native) by Gleb Linnik, adapted
-for Jellyfin. It is licensed under [GPL-3.0-or-later](LICENSE); third-party notices are in
+JellyTV is a fork of [Native Jelly](https://github.com/sostk/native-jelly) by sostk, itself built
+on [PlxNative](https://github.com/GLinnik21/plx-native) by Gleb Linnik. It is licensed under
+[GPL-3.0-or-later](LICENSE); third-party notices are in
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), and the full credits in
 [docs/credits.md](docs/credits.md).
 
-Native Jelly is not affiliated with, endorsed by, or sponsored by Jellyfin, LG Electronics, or the
-PlxNative project.
+JellyTV is not affiliated with, endorsed by, or sponsored by Jellyfin, LG Electronics, the
+PlxNative project, or the Native Jelly project.
