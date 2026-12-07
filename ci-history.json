@@ -1,0 +1,5 @@
+{"updated":"2026-12-07T23:39:51Z",
+"ci":[
+{"id":47945587436,"at":"2026-12-07T23:33:58Z","sha":"bd5edca40","title":"ci(fork): add dispatchable jellytv ipk workflow","pr":null,"jobs":{"cross-build (armv7) + artifact assertions":297,"host unit tests (default features)":243,"host unit tests (hostsim)":179,"host python/shell/C gates":331,"host lint + type-checks":130,"host checks (NOT a device gate)":2}}
+],
+"sim":[]}
