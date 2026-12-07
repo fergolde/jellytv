@@ -1,0 +1,143 @@
+name: JellyTV ipk
+
+# Build the `jellytv` flavour and hand it back as a downloadable .ipk, on demand.
+#
+# WHAT THIS IS: the shipped (production) build under its own product identity —
+# `com.sostk.nativejelly.jellytv`, tile `JellyTV` (`ci/flavor.py`) — so the package installs
+# BESIDE the official app instead of overwriting it. It is the same `RELEASE=1` binary the release
+# pipeline cuts; only the id, the title and the artwork differ. A sideloadable, testable artifact
+# with nothing published and nothing written outside this run.
+#
+# WHAT IT IS NOT: a release pipeline. It does not tag, publish, sign a manifest for the Homebrew
+# Channel, upload DIFs to Sentry or build the LGPL source asset, and it deliberately does not reuse
+# `build-package.yml` — that reusable job requires `secrets.SENTRY_AUTH_TOKEN`, which a fork does
+# not have, and its release steps assume a published artifact. `ci.yml`, `build-package.yml` and
+# `release.yml` are untouched: this file is additive.
+#
+# WHY `RELEASE=1` IS ON EVERY `make` LINE, INCLUDING THE BUILD: the default `FLAVOR` in the tracked
+# Makefile is `debug` (a developer install with the `/tmp` trigger surface), so a flavour named
+# without it would produce a dev build wearing the jellytv id. Separately, the Makefile stamps the
+# build CONFIGURATION (`RUST_CFG`) at parse time and DELETES `pkg/nativejelly`, the FFmpeg header
+# sentinel and the staged libraries whenever an invocation's configuration differs from the stamp
+# — so one `make` line missing `RELEASE=1` would discard the build the next line is about to
+# package. Both variables are therefore in the job `env` (which every step inherits, including the
+# NDK action's own `make setup-env`) AND named on the build/package command lines, so the decision
+# is on the page rather than inherited from a default that can move.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jellytv-ipk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: jellytv ipk (armv7)
+    # MUST be arm64 Linux: webosbrew/native-toolchain publishes darwin-arm64, darwin-x86_64 and
+    # linux-aarch64 only — there is NO linux-x86_64 asset, so `ubuntu-latest` cannot obtain the
+    # toolchain at all. Same constraint as ci.yml's cross-build job.
+    runs-on: ubuntu-24.04-arm
+    # Cold path is `build-package.yml`'s measured 15.4 min (nightly) plus a warm-cache rebuild;
+    # limit ~2x, rounded up (unset = 360).
+    timeout-minutes: 30
+    env:
+      # The whole point of the workflow: the flavour, and the production configuration.
+      FLAVOR: jellytv
+      RELEASE: "1"
+      # Pinned by DATE like `build-package.yml`, because `-Z build-std` recompiles std from source
+      # and is the most drift-sensitive thing this build does: a flavour meant to be tested as the
+      # shipped build must not be compiled by whatever `nightly` resolves to today. A repository
+      # variable overrides it; a fork has none, so the pin is what runs.
+      RUST_NIGHTLY: ${{ vars.RUST_NIGHTLY || 'nightly-2026-07-02' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install pinned nightly Rust
+        run: |
+          rustup toolchain install "$RUST_NIGHTLY" --profile minimal --component rust-src
+          rustup run "$RUST_NIGHTLY" rustc --version
+
+      - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          workspaces: rust-modules
+          # `-Z build-std` compiles std from source and rust-cache cannot see those crates
+          # (Swatinem/rust-cache#161), so std is rebuilt each run and that is expected; the crate's
+          # own deps still cache. Same key as ci.yml, deliberately — the same target, the same
+          # feature set, so the two workflows warm each other's cache.
+          key: armv7-build-std
+
+      - id: ndk
+        uses: ./.github/actions/webos-ndk
+
+      - name: Cache the bundled FFmpeg
+        # The cache that works is the SCRIPT's own: `ci/build-ffmpeg.sh` keeps its build tree under
+        # `$NJ_BUILD_CACHE/ffmpeg/<arch>-<version>-<key>` and re-derives that key from the version,
+        # the sha256 pin, the NDK/sysroot stamp, the configure flags and the hashes of the helper
+        # scripts on every run, so a stale restore can only fail to match and rebuild — it can
+        # never hand back wrong objects. Caching `vendor/ffmpeg-prefix` instead hit and did nothing
+        # (measured; see the same step in ci.yml).
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/nativejelly/ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/build-ffmpeg.sh', 'ci/arm-cc.py', 'ci/check-link-evidence.py', 'ci/stage-link-evidence.py', '.github/actions/webos-ndk/action.yml') }}
+
+      - name: Build
+        # `FLAVOR` does not enter the cargo feature set (only the package id, the artwork and the
+        # staged appinfo do), so naming it here as well as in the package step keeps the whole run
+        # on ONE configuration — the same one `RUST_CFG` is stamped with.
+        run: make FLAVOR=jellytv RELEASE=1 WEBOS_SDK='${{ steps.ndk.outputs.sdk-dir }}' -j"$(nproc)"
+
+      - name: Package
+        # `make ipk` stages the appinfo/icons for this flavour, strips the staged copy (never
+        # `pkg/nativejelly`), writes `pkg/com.sostk.nativejelly.jellytv_<version>_arm.ipk` and runs
+        # `ci/check-package.py` + `ci/check-packaged-elf.py` itself. It also deletes only THIS
+        # flavour's previous package, so nothing else in `pkg/` is touched.
+        run: make FLAVOR=jellytv RELEASE=1 ipk WEBOS_SDK='${{ steps.ndk.outputs.sdk-dir }}'
+
+      - name: Assert the artifact is a RELEASE build of the jellytv flavour
+        # A gate rather than trust, on both halves of "production":
+        #  * the Makefile records the configuration it actually built in `pkg/.build-config`, so the
+        #    flag can be proven to have taken instead of assumed;
+        #  * `check-package.py` grades whatever id got staged as SOME known flavour (successfully,
+        #    as `debug`, had the flavour been wrong), so the id is asserted separately. The id is
+        #    asked of the Makefile (`print-*` goals are pure queries and build nothing) rather than
+        #    restated here, so it tracks the flavour machinery.
+        run: |
+          set -euo pipefail
+          grep -q -- '--no-default-features' pkg/.build-config \
+            || { echo "::error::RELEASE=1 did not take — pkg/.build-config says [$(cat pkg/.build-config)]"; exit 1; }
+          appid=$(make -s print-appid FLAVOR=jellytv)
+          ipk=$(ls "pkg/${appid}"_*_arm.ipk)
+          echo "packaged $ipk"
+          sha256sum "$ipk" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: ELF assertions
+        # The stub-.so link trick makes the link succeed whether or not a symbol or library is
+        # really on the television, so the binary itself is graded: ELF32/ARMv7/soft-float, CP15
+        # barriers absent, the Starfish interposer exported exactly once, DT_NEEDED resolvable.
+        run: ./ci/check-elf.sh
+        env:
+          WEBOS_SDK: ${{ steps.ndk.outputs.sdk-dir }}
+
+      - name: Packaging assertions
+        # After the package exists, so a missing package is a failure rather than a skip. For the
+        # `jellytv` flavour this grades the id, the control file, the payload, the staged
+        # `pkg/jellytv/` artwork and the localized `JellyTV` titles, and SKIPs (out loud) the
+        # release-notes and `pkg/ipk.sha256` coherence that only a published flavour carries.
+        env:
+          REQUIRE_PACKAGE: "1"
+        run: python3 ci/check-package.py
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: jellytv-ipk-${{ github.sha }}
+          # Only the package. `pkg/ipk.sha256` is a STABLE-only released asset name (a flavoured
+          # package does not write it), and this workflow publishes nothing — so a longer path list
+          # would only add dead paths that `upload-artifact` warns about and moves past.
+          path: |
+            pkg/*.ipk
+          if-no-files-found: error
