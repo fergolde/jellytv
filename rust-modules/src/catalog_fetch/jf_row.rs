@@ -16,6 +16,24 @@ pub(crate) fn listable(it: &BaseItemDto) -> bool {
     matches!(it.kind.as_str(), "Movie" | "Series" | "Season" | "Episode" | "TvChannel")
 }
 
+/// A plain `Video`/`MusicVideo` — what a Home Videos or Music Videos library holds — that is
+/// genuinely MIDWAY THROUGH: the one thing Continue Watching draws of those two types.
+///
+/// [`listable`] keeps both out of every shelf and grid (a Home Videos library's items are its own
+/// grid's business, listed by the item types its view asks for), so the deck's own admission has to
+/// name them or "Continue Watching" can only ever show films and shows. What that row then draws is
+/// a film's: `row_kind` leaves both at kind 0, which is what gives them the poster's amber resume
+/// bar and makes `metadata::resume_ns` resume them on OK.
+///
+/// A `Video` carrying an `ExtraType` is a trailer or a featurette — `convert::item_kind` keeps those
+/// clips, never films — so it is not this. The position must also survive the ticks→ms conversion
+/// [`row`] performs, so this answer and the row's own `resume_ms` cannot disagree.
+pub(crate) fn resumed_video(it: &BaseItemDto) -> bool {
+    matches!(it.kind.as_str(), "Video" | "MusicVideo")
+        && it.extra_type.is_none()
+        && ticks::to_ms(it.user_data.as_ref().map_or(0, |u| u.playback_position_ticks)) > 0
+}
+
 /// `UserData.LastPlayedDate` as unix seconds, 0 for never — Continue Watching's merge order.
 pub(crate) fn last_played(it: &BaseItemDto) -> i64 {
     it.user_data.as_ref().and_then(|u| u.last_played_date.as_deref()).map(convert::iso_to_unix).unwrap_or(0)
@@ -281,6 +299,104 @@ mod tests {
         {
             assert_eq!(listable(&BaseItemDto { kind: t.into(), ..Default::default() }), ok, "{t}");
         }
+    }
+
+    /// One `BaseItemDto` of type `t`, a minute long, a poster, and `ticks` into it.
+    fn item(id: &str, t: &str, name: &str, extra: &str, ticks: i64) -> BaseItemDto {
+        dto(&format!(r#"{{"Id":"{id}","Type":"{t}","Name":"{name}",
+            "RunTimeTicks":600000000,"ImageTags":{{"Primary":"p"}}{extra},
+            "UserData":{{"PlaybackPositionTicks":{ticks},"Played":false}}}}"#))
+    }
+
+    /// **Continue Watching draws a Home Videos / Music Videos item that is genuinely midway
+    /// through** — the type pair the deck was missing, because a Home Videos library's rows are all
+    /// `Video` and a Music Videos library's all `MusicVideo`, neither of which any listing type
+    /// names. The row it draws is a film's: kind 0, so the poster's amber resume bar and the
+    /// watched disc work, and `resume_ms` set, which is what `metadata::resume_ns` hands the player
+    /// on OK — "continue from where it stopped".
+    #[test]
+    fn the_deck_draws_a_resumed_home_video_and_a_resumed_music_video() {
+        let deck = [
+            item("36edf81507b5c8eda566778b2a316c29", "Movie", "Film", "", 300_000_000),
+            item("46edf81507b5c8eda566778b2a316c29", "Video", "Home video", "", 300_000_000),
+            item("56edf81507b5c8eda566778b2a316c29", "MusicVideo", "Music video", "", 300_000_000),
+        ];
+        let built = super::super::project_jf(&[], &deck, ServerId::from_raw(2));
+        let got: Vec<(&str, c_int, i64)> =
+            built.cw.iter().map(|c| (c.m.title.as_str(), c.m.kind, c.m.resume_ms)).collect();
+        assert_eq!(got, [
+            ("Film", 0, 30_000),
+            ("Home video", 0, 30_000),
+            ("Music video", 0, 30_000),
+        ]);
+        for c in &built.cw {
+            assert!(c.m.resume_frac().is_some(), "{} draws the amber resume bar", c.m.title);
+            assert_eq!(crate::metadata::resume_ns(c.m.resume_ms, c.m.dur_ns / 1_000_000),
+                30_000 * 1_000_000, "{} resumes where it stopped", c.m.title);
+        }
+    }
+
+    /// PRESERVE: no OTHER type joins the deck. A `Video` with no position in it (nothing to
+    /// continue), a `Video` that is an EXTRA — `convert::item_kind` keeps a trailer a clip, not a
+    /// film — and audio, books, photos, folders and collections are not rows here however far into
+    /// them the server says the viewer is. The request widened the deck to Home Videos and Music
+    /// Videos, and to nothing else.
+    #[test]
+    fn the_deck_admits_no_new_type_other_than_a_resumed_video() {
+        let extra = r#","ExtraType":"Trailer""#;
+        let unstarted = item("36edf81507b5c8eda566778b2a316c29", "Video", "Unstarted", "", 0);
+        let trailer = item("46edf81507b5c8eda566778b2a316c29", "Video", "Trailer", extra, 300_000_000);
+        for (what, it) in [("an unstarted Video", unstarted), ("a trailer", trailer)] {
+            let built = super::super::project_jf(&[], &[it], ServerId::from_raw(2));
+            assert!(built.cw.is_empty(), "{what} is not a Continue Watching row");
+        }
+        for t in ["Audio", "AudioBook", "Book", "Photo", "Folder", "BoxSet"] {
+            let it = item("36edf81507b5c8eda566778b2a316c29", t, "Not video", "", 300_000_000);
+            let built = super::super::project_jf(&[], &[it], ServerId::from_raw(2));
+            assert!(built.cw.is_empty(), "{t} is not a Continue Watching row");
+        }
+    }
+
+    /// PRESERVE, and the differential this change owes: the deck still draws every type it drew
+    /// before, with the row it drew before, and a shelf is untouched — `listable` is deliberately
+    /// NOT widened, because it also gates a library's own shelves, the Related row and collection
+    /// pages, none of which this request is about. A Home Videos item is therefore still not a
+    /// "Recently Added" row, while a film beside it still is.
+    #[test]
+    fn a_video_is_still_not_a_shelf_row_and_the_old_deck_rows_are_unchanged() {
+        let sid = ServerId::from_raw(2);
+        let deck = [
+            item("36edf81507b5c8eda566778b2a316c29", "Movie", "Film", "", 300_000_000),
+            item("46edf81507b5c8eda566778b2a316c29", "Series", "Show", "", 0),
+            item("56edf81507b5c8eda566778b2a316c29", "Season", "Season 1", "", 0),
+            item("66edf81507b5c8eda566778b2a316c29", "Episode", "Episode 1", "", 300_000_000),
+        ];
+        let built = super::super::project_jf(&[], &deck, sid);
+        let got: Vec<(&str, c_int, i64)> =
+            built.cw.iter().map(|c| (c.m.title.as_str(), c.m.kind, c.m.resume_ms)).collect();
+        assert_eq!(got, [
+            ("Film", 0, 30_000),
+            ("Show", 1, 0),
+            ("Season 1", 2, 0),
+            ("Episode 1", 3, 30_000),
+        ]);
+        // A shelf keeps the `listable` filter it always had: Home Videos and Music Videos items
+        // are still the grid's, not a Home row's.
+        let shelf = crate::jf::JfShelf {
+            identifier: "home.movies.recent".into(),
+            title: "Recently Added in Home Videos".into(),
+            key: String::new(),
+            section: 7,
+            library: "Home Videos".into(),
+            items: vec![
+                item("36edf81507b5c8eda566778b2a316c30", "Video", "Home video", "", 300_000_000),
+                item("46edf81507b5c8eda566778b2a316c30", "MusicVideo", "Music video", "", 0),
+                item("56edf81507b5c8eda566778b2a316c30", "Movie", "Film", "", 0),
+            ],
+        };
+        let built = super::super::project_jf(&[shelf], &[], sid);
+        let titles: Vec<&str> = built.shelves[0].items.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(titles, ["Film"]);
     }
 
     /// **A Live TV channel is a row that plays.** It lists (the channel listing and Home's On Now
