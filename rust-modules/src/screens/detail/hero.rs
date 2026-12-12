@@ -1479,7 +1479,10 @@ mod tests {
                         if fit.ends_at { ends.as_str() } else { "" },
                     ],
                     if fit.credit { credit.as_str() } else { "" },
-                    |text, _, size, bold| ShippedMeasure.width_str(text, size, bold != 0),
+                    // The resolver's four parameters are (text, dx, size, INK) — the fourth is the
+                    // run's colour, not its weight. Every facts run is regular ink, so the weight
+                    // is the constant production's own width closure passes.
+                    |text, _, size, _| ShippedMeasure.width_str(text, size, false),
                     |_, after| mode + if after { sep } else { 0.0 },
                 )
             };

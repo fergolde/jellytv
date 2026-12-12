@@ -2220,6 +2220,10 @@ mod tests {
     #[test]
     fn the_ends_at_line_clears_the_tab_row_in_every_shipped_language() {
         use nj_base::fontcov::advances::ShippedMeasure;
+        // `width_str` is a `Measure` method, not an inherent one on `ShippedMeasure` — and this
+        // module names the trait only by its full path in signatures, so the test brings it in
+        // itself (the same import `track_menu.rs`'s own measure test carries).
+        use nj_machine::machine::Measure;
         use nj_platform::i18n::{language_on_this_thread_for_test, msg, Preference};
         let tabs_end = SB_X
             + TabPill::width_measured(msg::widgets_player_info(), theme::size::BODY, &ShippedMeasure)
