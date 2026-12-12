@@ -53,6 +53,21 @@
     },
     "description": "Shared display formatter: time_left_minutes"
   },
+  "core.ends_at": {
+    "value": "Ends at {time}",
+    "args": {
+      "time": "str"
+    },
+    "description": "Shared display formatter: the clock time a playback finishes, under the player HUD's clocks and in the detail hero facts"
+  },
+  "core.day_period_am": {
+    "value": "AM",
+    "description": "Morning day period, drawn only when the television's clock is set to the 12-hour form"
+  },
+  "core.day_period_pm": {
+    "value": "PM",
+    "description": "Afternoon day period, drawn only when the television's clock is set to the 12-hour form"
+  },
   "core.seconds": {
     "value": "{seconds} s",
     "args": {

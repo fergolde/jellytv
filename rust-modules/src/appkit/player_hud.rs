@@ -71,8 +71,11 @@ fn display_pos_ns(loading: bool, seekdisp: i64, scrub: i64, livepos: i64) -> i64
 /// it (`ui::dispatch`) and an offer for a resident string is one cache probe.
 #[derive(Default)]
 pub(crate) struct ClockWarm {
-    /// The (elapsed, remaining) seconds `strings` were formatted for.
-    key: Option<(i64, i64)>,
+    /// The (elapsed, remaining) seconds `strings` were formatted for, plus the local minute the
+    /// transport's ends-at line names — `None` while that line is suppressed. The minute belongs
+    /// in the key because it is the one string here that changes on a MINUTE boundary: without it
+    /// the line would be warmed once and then met cold for every draw of the next sixty seconds.
+    key: Option<(i64, i64, Option<crate::ui::fmt::LocalTime>)>,
     /// `(text, bold)` exactly as [`draw_playbar`] hands them to `Painter::text`.
     strings: Vec<(CString, c_int)>,
 }
@@ -93,11 +96,15 @@ impl ClockWarm {
     fn queue(&mut self, pos_ns: i64, dur_ns: i64) {
         const SEC_NS: i64 = 1_000_000_000;
         // `fmt::clock` floors to whole seconds and clamps at zero; the key is that same second.
-        let key = ((pos_ns / SEC_NS).max(0), ((dur_ns - pos_ns) / SEC_NS).max(0));
+        let key = (
+            (pos_ns / SEC_NS).max(0),
+            ((dur_ns - pos_ns) / SEC_NS).max(0),
+            ends_at_minute(dur_ns, pos_ns),
+        );
         if self.key != Some(key) {
             self.key = Some(key);
             self.strings.clear();
-            let (el, rem) = key;
+            let (el, rem, at) = key;
             let clocks = [
                 (fmt_time(el * SEC_NS, false), 1),
                 (fmt_time(rem * SEC_NS, true), 0),
@@ -105,11 +112,39 @@ impl ClockWarm {
                 (fmt_time((rem - 1).max(0) * SEC_NS, true), 0),
             ];
             self.strings.extend(clocks.into_iter().filter_map(|(s, bold)| Some((CString::new(s).ok()?, bold))));
+            // The ends-at line is drawn under these clocks by `draw_hud`, and it is a new STRING
+            // once a minute. Warming it here — from the already-resolved minute, never from a
+            // second reading of the clock that could land in the next one — is what keeps it out
+            // of the draw's back-buffer wait like the clocks themselves.
+            if let Some(at) = at {
+                if let Ok(line) = CString::new(crate::ui::fmt::ends_at_sentence(at)) {
+                    self.strings.push((line, 0));
+                }
+            }
         }
         for (s, bold) in &self.strings {
             nj_gfx::text::queue_prewarm(s.as_ptr(), theme::size::CAPTION, *bold);
         }
     }
+}
+
+/// The runtime left to watch, in the whole MILLISECONDS `fmt::ends_at` takes. ONE conversion, so
+/// the prewarm and the draw cannot round the same playhead to two different promises.
+fn remaining_ms(dur_ns: i64, pos_ns: i64) -> i64 {
+    (dur_ns - pos_ns) / 1_000_000
+}
+
+/// The local minute the transport's ends-at line names for this playhead, or `None` when the line
+/// is suppressed — no duration (a live stream, an item the server gave no length for), nothing
+/// left to watch, or no reading from the wall clock (`fmt::local_now`).
+///
+/// ONE derivation, read by both the prewarm ([`ClockWarm::queue`]) and the draw (`draw_hud`), for
+/// the same reason [`display_pos_ns`] is one: the warmed string has to be the drawn string.
+fn ends_at_minute(dur_ns: i64, pos_ns: i64) -> Option<crate::ui::fmt::LocalTime> {
+    if dur_ns <= 0 {
+        return None;
+    }
+    crate::ui::fmt::ends_at(crate::ui::fmt::local_now()?, remaining_ms(dur_ns, pos_ns))
 }
 
 /// naive word-wrap to `max` chars/line (on word boundaries)
@@ -440,6 +475,20 @@ pub(crate) const fn sb_w() -> f32 {
 }
 const SB_Y: f32 = SCR_H - 198.0;
 const SB_H: f32 = 8.0;
+/// The clocks' draw-y under the scrubber — the elapsed clock's cap top, and the line the transport
+/// read-out icon centres on. Named because the ends-at line is placed relative to it.
+const CLOCK_Y: f32 = SB_Y + 30.0;
+/// **The ends-at line's draw-y** — the clocks' draw-y plus one `CAPTION` line and the hairline
+/// rung. Two runs of the same size need their own line box, not a shared baseline: `CAPTION` is the
+/// box and `space::XS` is the air that keeps the promise from crowding the clocks above it, which
+/// puts it 32px below them — the same leading the people column gives two `CAPTION` lines
+/// (`detail_layout::PEOPLE_LEAD`).
+///
+/// It lands in the air between the clock row and the tab row (`(SB_Y + SCR_H) * 0.5 - BTN_S * 0.5`
+/// = 949), and its ink crosses that row's BAND only vertically: the tabs are left-anchored pills
+/// that end before x≈490, while this line is flush right with the frame — the longest shipped
+/// translation of it is 232px (ru, `Закончится в 21:40`), so its left edge is at x≈1592.
+const ENDS_AT_Y: f32 = CLOCK_Y + theme::size::CAPTION as f32 + theme::space::XS;
 const BTN_S: f32 = 64.0; // right-side control button size (mockup ≈ 68)
 const BTN_GAP: f32 = 22.0;
 const BTN_Y: f32 = SCR_H - 288.0;
@@ -1755,7 +1804,7 @@ pub(crate) fn draw_playbar(p: Painter, bar: Playbar, measure: &dyn nj_machine::m
 
     // elapsed under the playhead (':' centered on the knob, clamped to the bar); remaining at the
     // right — hidden once the moving elapsed label would overlap it (near the end of the movie).
-    let ty = sy + 30.0;
+    let ty = CLOCK_Y;
     let (el_l, el_r) = draw_clock(
         p,
         &fmt_time(dispos, false),
@@ -1972,6 +2021,26 @@ pub(crate) fn draw_hud(
 
         let bar=Playbar::live(ps,busy,focus,row.since_play_ms(now),now);
         draw_playbar(p,bar,measure);
+        // **When this ends, on the viewer's own clock.** The transport answers "how long is left"
+        // and never answered the question a viewer holds against their own watch — "so I am free
+        // at…". A SECOND meta line, under the clocks and flush with the bar's right edge.
+        //
+        // Suppressed wherever there is nothing to promise (`ends_at_minute`): no duration, nothing
+        // left to watch, or no wall-clock reading from the platform. Drawn through the same
+        // minute the prewarm resolved, so this frame's string is already resident.
+        if let Some(at) = ends_at_minute(bar.dur_ns, bar.pos_ns) {
+            if let Ok(line) = CString::new(crate::ui::fmt::ends_at_sentence(at)) {
+                p.text(
+                    line.as_ptr(),
+                    SB_X + sb_w(),
+                    ENDS_AT_Y,
+                    theme::size::CAPTION,
+                    theme::TEXT_SECONDARY,
+                    2,
+                    0,
+                );
+            }
+        }
         let scrub=crate::player::TX.scrub_ns.load(Relaxed);
         if scrub>=0 {
             preview.draw(ps,scrub,bar.dur_ns,now,Rect::new(SB_X,SB_Y,sb_w(),SB_H),BTN_Y-theme::size::TITLE as f32);
@@ -2026,6 +2095,13 @@ pub(crate) fn overscan_rects(out: &mut Vec<(&'static str, Rect)>) {
     out.push((
         "player title / elapsed clock",
         Rect::new(SB_X, SCR_H - 312.0, 0.0, 0.0),
+    ));
+    // The ends-at line is right-aligned inside the bar's own span, so its two edges are the bar's
+    // and the text fill between them is not claimed: the frame question is where its right edge
+    // sits, and that is `SB_X + sb_w()` on every language (see `ENDS_AT_Y`).
+    out.push((
+        "player ends-at line",
+        Rect::new(SB_X, ENDS_AT_Y, sb_w(), theme::size::CAPTION as f32),
     ));
 }
 
@@ -2085,6 +2161,93 @@ mod tests {
         assert!(nj_gfx::text::prewarm_resident_for_test(b"-0:00", sz, 0));
         assert!(nj_gfx::text::prewarm_resident_for_test(b"2:05", sz, 1));
         nj_gfx::text::reset_prewarm_for_test();
+    }
+
+    /// **The ends-at line joins the prewarm, under a key of its own — its MINUTE.** It is the one
+    /// string on this surface that changes on a minute boundary instead of a second: keyed on the
+    /// clock pair alone it would be warmed on the frame that pair changed and then met cold for
+    /// the next fifty-nine seconds, which is the whole cost `ClockWarm` exists to remove.
+    ///
+    /// The hour it names comes from the wall clock, so nothing here asserts a literal: the warmed
+    /// string is re-derived from the minute the KEY carries, which is the same value the draw
+    /// reads, and a second reading of the clock would make the test flaky exactly once per minute
+    /// boundary. No reading at all is a legitimate answer on a host without local time — the draw
+    /// then suppresses the line — and that case is asserted rather than skipped.
+    #[test]
+    fn the_ends_at_line_is_warmed_under_a_key_of_its_own_minute() {
+        let _g = nj_base::testlock::serial();
+        nj_gfx::text::reset_prewarm_for_test();
+        let sz = theme::size::CAPTION;
+        let (pos, dur) = (83_400_000_000, 120_000_000_000);
+        let mut warm = ClockWarm::default();
+        warm.queue(pos, dur);
+        let at = warm.key.expect("the clocks are keyed").2;
+        assert_eq!(
+            warm.strings.len(),
+            if at.is_some() { 5 } else { 4 },
+            "this second's clocks, the next second's, and the ends-at line when there is one"
+        );
+        if let Some(at) = at {
+            let line = crate::ui::fmt::ends_at_sentence(at);
+            while nj_gfx::text::prewarm_pending() {
+                crate::ui::panel_motion::PanelMotion::drain_queued_text_for_test();
+            }
+            assert!(
+                nj_gfx::text::prewarm_resident_for_test(line.as_bytes(), sz, 0),
+                "{line:?} was left for the draw to rasterise after the back-buffer wait"
+            );
+        }
+        // Nothing to promise — a live stream, or an item the server gave no length for: no key,
+        // no string, and the transport draws no line at all. This half needs no clock, which is
+        // why it can assert exactly.
+        nj_gfx::text::reset_prewarm_for_test();
+        let mut live = ClockWarm::default();
+        live.queue(0, 0);
+        assert_eq!(live.key.map(|key| key.2), Some(None));
+        assert_eq!(live.strings.len(), 4, "only the two clocks, this second and the next");
+        nj_gfx::text::reset_prewarm_for_test();
+    }
+
+    /// **The ends-at line fits the bar and never reaches the tab row, in every shipped language.**
+    /// `ui/CLAUDE.md` records the player HUD as a surface no `fit_report` covers, so this is the
+    /// hand check that stands in for one — measured with the DEVICE's advances (whole-pixel, the way
+    /// it sums them; the simulator's fractional ones hide overflows), over both hour cycles the
+    /// setting can put it in: English's 12-hour form and the 24-hour form of the other three.
+    ///
+    /// The tab row is measured at its widest — `Info` + `Chapters`, the pair an item with chapters
+    /// draws — because a translation that fits the one-pill state and collides with the two-pill one
+    /// would ship looking correct on most items.
+    #[test]
+    fn the_ends_at_line_clears_the_tab_row_in_every_shipped_language() {
+        use nj_base::fontcov::advances::ShippedMeasure;
+        // `width_str` is a `Measure` method, not an inherent one on `ShippedMeasure` — and this
+        // module names the trait only by its full path in signatures, so the test brings it in
+        // itself (the same import `track_menu.rs`'s own measure test carries).
+        use nj_machine::machine::Measure;
+        use nj_platform::i18n::{language_on_this_thread_for_test, msg, Preference};
+        let tabs_end = SB_X
+            + TabPill::width_measured(msg::widgets_player_info(), theme::size::BODY, &ShippedMeasure)
+            + 16.0
+            + TabPill::width_measured(msg::widgets_player_chapters(), theme::size::BODY, &ShippedMeasure);
+        let mut out = Vec::new();
+        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru] {
+            let _guard = language_on_this_thread_for_test(language);
+            // 23:59 is the widest promise the clock can name: four digits in the 24-hour form, and
+            // `11:59` with its day period in the 12-hour one.
+            let line = crate::ui::fmt::ends_at_sentence(crate::ui::fmt::LocalTime {
+                hour: 23,
+                minute: 59,
+            });
+            let width = ShippedMeasure.width_str(&line, theme::size::CAPTION, false);
+            let left = SB_X + sb_w() - width;
+            if left < tabs_end + theme::space::MD {
+                out.push(format!(
+                    "{}: {line:?} starts at {left:.0}px; the tab row ends at {tabs_end:.0}px",
+                    language.tag()
+                ));
+            }
+        }
+        assert!(out.is_empty(), "the ends-at line crowds the tab row:\n  {}", out.join("\n  "));
     }
 
     use crate::metadata::{Marker, MarkerKind};
