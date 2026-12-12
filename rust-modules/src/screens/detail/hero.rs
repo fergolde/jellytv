@@ -764,18 +764,58 @@ fn draw_play_mode(
     bx - x
 }
 
+/// The runtime an ends-at promise is measured from, in MILLISECONDS: the item's own duration minus
+/// the resume point its Play control would actually apply ([`hero_resume_ns`]).
+///
+/// `None` where there is nothing to promise: a series' hero is about CHOOSING an episode rather
+/// than about one playable thing (and a show's `dur_ms` is borrowed from its first episode, so it
+/// would make a confident promise about a film nobody is watching), or a runtime the server never
+/// sent. The `>= 60_000` test is the same one [`hero_facts`] applies to the runtime run, so the page
+/// cannot show a duration it will not honour with a promise.
+fn ends_at_remaining_ms(d: &Detail) -> Option<i64> {
+    let dur = if let Some(ep) = hero_episode(d) {
+        ep.dur_ms
+    } else if d.is_show {
+        return None;
+    } else {
+        d.dur_ms
+    };
+    if dur < 60_000 {
+        return None;
+    }
+    Some((dur - hero_resume_ns(d) / 1_000_000).max(0))
+}
+
+/// The facts row's ends-at run — `"Termina a las 21:40"` — or `None` when there is nothing to
+/// promise ([`ends_at_remaining_ms`]) or the platform gave no wall-clock reading (`fmt::local_now`).
+fn hero_ends_at(d: &Detail) -> Option<String> {
+    crate::ui::fmt::ends_at_line(ends_at_remaining_ms(d)?)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct FactsFit {
     extent: bool,
+    ends_at: bool,
     credit: bool,
     elide: bool,
 }
 
-// Not `ui::fit::two_runs`: this is a drop cascade (extent, then credit, then elide) over several
+/// **The row's drop cascade** — what it gives up when the facts do not fit, in order: the server
+/// credit first (attribution, and empty for every item on our own server); then the runtime extent,
+/// because an ends-at promise RESTATES the runtime in clock terms, so of the two the promise is the
+/// one the viewer asked for; then the promise itself; and only then the date, which elides as the
+/// last resort.
+// Not `ui::fit::two_runs`: this is a drop cascade (credit, extent, promise, elide) over several
 // runs, not one primary/secondary pair.
-fn facts_fit(has_credit: bool, budget: f32, mut width: impl FnMut(FactsFit) -> f32) -> FactsFit {
+fn facts_fit(
+    has_credit: bool,
+    has_ends_at: bool,
+    budget: f32,
+    mut width: impl FnMut(FactsFit) -> f32,
+) -> FactsFit {
     let mut fit = FactsFit {
         extent: true,
+        ends_at: has_ends_at,
         credit: has_credit,
         elide: false,
     };
@@ -789,6 +829,10 @@ fn facts_fit(has_credit: bool, budget: f32, mut width: impl FnMut(FactsFit) -> f
         }
     }
     fit.extent = false;
+    if width(fit) <= budget {
+        return fit;
+    }
+    fit.ends_at = false;
     fit.elide = width(fit) > budget;
     fit
 }
@@ -833,9 +877,17 @@ pub(crate) fn draw_facts(p: Painter, d: &Detail, y: f32, measure: &dyn nj_machin
     let (date, extent) = hero_facts(d);
     let extent = extent.as_deref().unwrap_or("");
     let credit = crate::ui::fmt::shared_by(&d.source()).unwrap_or_default();
+    // The promise, resolved ONCE for the whole draw: it reads the wall clock, and a second reading
+    // (one for the fit, one for the paint) could name two different minutes inside one row.
+    let ends = hero_ends_at(d);
+    let ends = ends.as_deref().unwrap_or("");
     let width = |fit: FactsFit| {
         facts_flow(
-            &[date.as_str(), if fit.extent { extent } else { "" }],
+            &[
+                date.as_str(),
+                if fit.extent { extent } else { "" },
+                if fit.ends_at { ends } else { "" },
+            ],
             if fit.credit { &credit } else { "" },
             |text, _, size, _| measure.width_str(text, size, false),
             |_, after| play_mode_w(d, after, measure),
@@ -843,6 +895,7 @@ pub(crate) fn draw_facts(p: Painter, d: &Detail, y: f32, measure: &dyn nj_machin
     };
     let fit = facts_fit(
         !credit.is_empty(),
+        !ends.is_empty(),
         FACTS_R - crate::ui::consts::MARGIN_X,
         width,
     );
@@ -857,7 +910,11 @@ pub(crate) fn draw_facts(p: Painter, d: &Detail, y: f32, measure: &dyn nj_machin
         date.as_str()
     };
     facts_flow(
-        &[date, if fit.extent { extent } else { "" }],
+        &[
+            date,
+            if fit.extent { extent } else { "" },
+            if fit.ends_at { ends } else { "" },
+        ],
         if fit.credit { &credit } else { "" },
         |text, dx, size, color| {
             CString::new(text)
@@ -1265,22 +1322,177 @@ mod tests {
             100.0 + if fit.extent { 100.0 } else { 0.0 } + if fit.credit { 150.0 } else { 0.0 }
         };
         assert_eq!(
-            facts_fit(true, 349.0, width),
+            facts_fit(true, false, 349.0, width),
             FactsFit {
                 extent: true,
+                ends_at: false,
                 credit: false,
                 elide: false
             }
         );
         assert_eq!(
-            facts_fit(true, 199.0, width),
+            facts_fit(true, false, 199.0, width),
             FactsFit {
                 extent: false,
+                ends_at: false,
                 credit: false,
                 elide: false
             }
         );
-        assert!(facts_fit(true, 99.0, width).elide);
+        assert!(facts_fit(true, false, 99.0, width).elide);
+    }
+
+    /// **The promise outlives the runtime it restates, and loses only to the date.** The row's
+    /// fourth run has to cost the viewer least when the row is tight: the server credit goes first,
+    /// then the duration — which the ends-at line already states in clock terms — then the promise,
+    /// and the date elides last.
+    #[test]
+    fn the_ends_at_run_outlives_the_runtime_it_restates() {
+        let width = |fit: FactsFit| {
+            100.0
+                + if fit.extent { 100.0 } else { 0.0 }
+                + if fit.ends_at { 160.0 } else { 0.0 }
+                + if fit.credit { 150.0 } else { 0.0 }
+        };
+        // 510 total. One pixel short of it: the credit alone goes and everything else stays.
+        assert_eq!(
+            facts_fit(true, true, 509.0, width),
+            FactsFit {
+                extent: true,
+                ends_at: true,
+                credit: false,
+                elide: false
+            }
+        );
+        // The credit is gone and the rest still does not fit: the runtime goes, the promise stays.
+        assert_eq!(
+            facts_fit(true, true, 359.0, width),
+            FactsFit {
+                extent: false,
+                ends_at: true,
+                credit: false,
+                elide: false
+            }
+        );
+        // Date and promise alone: still no elision, because they fit.
+        assert_eq!(
+            facts_fit(true, true, 259.0, width),
+            FactsFit {
+                extent: false,
+                ends_at: false,
+                credit: false,
+                elide: false
+            }
+        );
+        // And only a row that cannot hold the date itself ends in an ellipsis.
+        assert!(facts_fit(true, true, 99.0, width).elide);
+    }
+
+    /// **There is no promise to make about a series, or about an item with no runtime** — the two
+    /// cases that would otherwise put a confident clock time on a page nobody is playing.
+    #[test]
+    fn the_hero_promises_an_ending_only_for_a_playable_runtime() {
+        // A movie 2 hr 1 min long, 30 min in: 1 hr 31 min left to promise.
+        let movie = Detail {
+            dur_ms: 121 * 60_000,
+            resume_ms: 30 * 60_000,
+            ..Default::default()
+        };
+        assert_eq!(ends_at_remaining_ms(&movie), Some(91 * 60_000));
+        // Nothing watched yet: the whole runtime is the promise.
+        let unstarted = Detail {
+            dur_ms: 121 * 60_000,
+            ..Default::default()
+        };
+        assert_eq!(ends_at_remaining_ms(&unstarted), Some(121 * 60_000));
+        // A runtime below a minute is not a duration the row would print either.
+        assert_eq!(
+            ends_at_remaining_ms(&Detail {
+                dur_ms: 30_000,
+                ..Default::default()
+            }),
+            None
+        );
+        assert_eq!(ends_at_remaining_ms(&Detail::default()), None);
+        // A show WITH an on-deck episode promises that episode's ending, never the series'.
+        // (`show_started` reads the on-deck resume point itself, so no season counts are needed.)
+        let started_show = Detail {
+            is_show: true,
+            dur_ms: 5_000,
+            on_deck: Some(Episode {
+                dur_ms: 45 * 60_000,
+                resume_ms: 5 * 60_000,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(ends_at_remaining_ms(&started_show), Some(40 * 60_000));
+        // A series nobody has started has no playable thing to promise an end to.
+        let untouched_show = Detail {
+            is_show: true,
+            dur_ms: 45 * 60_000,
+            ..Default::default()
+        };
+        assert_eq!(ends_at_remaining_ms(&untouched_show), None);
+    }
+
+    /// **The row holds all four runs in every shipped language** — the check `facts_fit` exists to
+    /// make, and the one no `fit_report` covers (this row goes straight through `Painter::text`).
+    /// Measured with the DEVICE's advances, over the widest state the row can be in: a date, a
+    /// runtime, an ends-at promise at the widest hour it can print (`23:59`, which is also `11:59
+    /// PM` in English) and the longest play-mode read-out the item can carry.
+    ///
+    /// The server CREDIT is allowed to drop — it is the cascade's first rung by design, and it is
+    /// empty for every item on our own server. What must never drop is the promise: measured
+    /// 2026-12 at `CAPTION`, the credit-bearing row runs 1154/1240/1242px wide in es/be/ru against
+    /// this 1152px budget, so those three shed it and keep date, runtime and promise.
+    #[test]
+    fn the_four_run_facts_row_fits_in_every_shipped_language() {
+        use nj_base::fontcov::advances::ShippedMeasure;
+        use nj_platform::i18n::{language_on_this_thread_for_test, msg, Preference};
+        let sz = theme::size::CAPTION;
+        let budget = FACTS_R - crate::ui::consts::MARGIN_X;
+        let sep = 2.0 * FACTS_SEP_PAD + ShippedMeasure.width_str("\u{b7}", sz, false);
+        let mut out = Vec::new();
+        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru] {
+            let _guard = language_on_this_thread_for_test(language);
+            let date = crate::ui::fmt::pretty_date("2021-02-01", 0);
+            let extent = msg::core_duration_long_hours(2, 1);
+            let ends = crate::ui::fmt::ends_at_sentence(crate::ui::fmt::LocalTime {
+                hour: 23,
+                minute: 59,
+            });
+            let credit = msg::core_shared_by("amigo");
+            let mode = [
+                msg::browse_detail_direct_play_c(),
+                msg::browse_detail_direct_stream_c(),
+                converts_on_server_c(),
+            ]
+            .iter()
+            .map(|text| ShippedMeasure.width(*text, sz, false))
+            .fold(0.0, f32::max);
+            let width = |fit: FactsFit| {
+                facts_flow(
+                    &[
+                        date.as_str(),
+                        if fit.extent { extent.as_str() } else { "" },
+                        if fit.ends_at { ends.as_str() } else { "" },
+                    ],
+                    if fit.credit { credit.as_str() } else { "" },
+                    |text, _, size, bold| ShippedMeasure.width_str(text, size, bold != 0),
+                    |_, after| mode + if after { sep } else { 0.0 },
+                )
+            };
+            let fit = facts_fit(true, true, budget, width);
+            let drawn = width(fit);
+            if !(fit.extent && fit.ends_at && !fit.elide) || drawn > budget {
+                out.push(format!(
+                    "{}: {fit:?} drawing {drawn:.0}px of a {budget:.0}px row",
+                    language.tag()
+                ));
+            }
+        }
+        assert!(out.is_empty(), "the row gives up a run it should hold:\n  {}", out.join("\n  "));
     }
 
     #[test]
