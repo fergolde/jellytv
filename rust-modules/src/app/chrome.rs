@@ -20,13 +20,6 @@ use crate::stores::browse::{DirectoryView, StripTab, TabLibrary};
 /// by a page and a key published by the bar cannot drift into two vocabularies.
 pub(crate) use crate::stores::browse::StripTab as Pill;
 
-/// The destination strip position `i` names, `Home` for an offset the current strip does not
-/// publish — a pointer may name the last presented map after favourites changed, and the one fixed
-/// destination is the safe place to land.
-pub(crate) fn pill_at(directory: DirectoryView<'_>, i: usize) -> Pill {
-    directory.strip().at(i).unwrap_or(Pill::Home)
-}
-
 /// The strip position of a destination, or `None` when the current strip does not publish it.
 pub(crate) fn pill_of(directory: DirectoryView<'_>, pill: Pill) -> Option<usize> {
     directory.strip().of(pill)
@@ -289,13 +282,10 @@ mod tests {
             "a library the captured strip no longer carries borrows no other pill");
         assert_eq!(snapshot.search_selection(), Some(5));
 
-        // …and the app's press/seat arithmetic is the projection's, both directions.
-        assert_eq!(pill_at(directory.view(), 3), Pill::Library(third));
+        // …and the app's seat arithmetic is the projection's. The OTHER direction, offset →
+        // destination, is the projection's own `Strip::at`, pinned in `browse::view` — a press is
+        // decoded by the door it landed on, never by arithmetic repeated in the app.
         assert_eq!(pill_of(directory.view(), Pill::Library(third)), Some(3));
-        assert_eq!(pill_at(directory.view(), 5), Pill::Search);
-        assert_eq!(pill_at(directory.view(), 6), Pill::Account);
-        assert_eq!(pill_at(directory.view(), 7), Pill::Home,
-            "an offset the strip does not publish lands on the one fixed destination");
         assert_eq!(directory.view().strip().chip() + 1, 7, "four libraries, Home, Search, chip");
     }
 
@@ -328,7 +318,6 @@ mod tests {
         assert_eq!(snapshot.chip, STRIP_BASE + 3);
         assert_eq!(snapshot.library_selection((two, 1)), None,
             "the switched-off library is not a destination any more");
-        assert_eq!(pill_at(on.view(), 2), Pill::Search);
     }
 
     #[test]

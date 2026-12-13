@@ -524,7 +524,7 @@ impl LibraryScreen {
             row.elems.contains(&key.elem) || row.heading_elem() == Some(key.elem)) {
             Some(self.target_layout.shelf_reveal(index))
         } else if matches!(key.elem, TYPE | SORT | FILTER) {
-            Some(self.target_layout.grid_block_top().clamp(0.0, self.target_layout.max_scroll()))
+            Some(self.scroll_target.max(self.target_layout.grid_block_top()).clamp(0.0, self.target_layout.max_scroll()))
         } else if key.elem == RETRY {
             Some(0.0)
         } else { None };

@@ -2439,17 +2439,17 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // `bibliotecas-carpetas-pills` S2/S4. A pending drill-in is logical state the old census could not
 // describe, so every replay fixture recorded under the previous pin must be re-recorded
 // (`tools/nativejelly-rec rerecord`) before a Library transcript is trusted again.
-// PENDING(v0.13.0 integration): this pin is the FORK's. The merged tree carries both shape
-// families (folder drill-in and the removed in-page library row, plus upstream's Live TV,
-// Playlists and subtitle-picker state), so no recorded value can be right yet: every replay
-// fixture must be re-recorded with `tools/nativejelly-rec rerecord` before a transcript is
-// trusted.
+// RESOLVED(v0.13.0 integration): this pin is the MERGED tree's own measurement. It carries both
+// shape families (folder drill-in and the removed in-page library row, plus upstream's Live TV,
+// Playlists and subtitle-picker state); every replay fixture must STILL be re-recorded with
+// `tools/nativejelly-rec rerecord` before a transcript is trusted — the pin only says the
+// inventory is the one measured here, not that any recording was made against it.
 // **In-page library pill row removed** (previous pin: 0xc551_0a22_3c04_ee0f): `LibraryScreen` and
 // `LibraryLayout` lose the library selector — its group, its `libraries` census, its pill-strip
 // paint state and the document band they reserved — because the strip above every page already
 // names each library as its own pill (spec `bibliotecas-carpetas-pills`, ronda 3 A). The recorded
 // fingerprint moves for that reason alone; rerecord replay fixtures as for any other bump.
-const SCREEN_SHAPES_PIN: u64 = 0x78e0_5431_ef08_7e29;
+const SCREEN_SHAPES_PIN: u64 = 0x8775_b39b_bd8c_b320;
 
 #[cfg(test)]
 mod arg_tests {
