@@ -76,11 +76,22 @@ pub(crate) fn local_offset_s(unix_s: i64) -> i64 {
     i64::from(tm.tm_gmtoff)
 }
 
-/// The local time of day at `unix_s` (UTC seconds) under `offset_s` ([`local_offset_s`]) — "18:30",
-/// on the 24-hour clock.
-pub(crate) fn time_of_day(unix_s: i64, offset_s: i64) -> String {
+/// **The local time of day at an epoch second under a zone offset** — the adapter for a caller
+/// that holds UTC seconds and a [`local_offset_s`] (the Live TV guide's column times) rather than a
+/// reading taken from the wall clock.
+///
+/// It decides nothing: the reading is built here and the FORMAT is [`time_of_day`]'s, so the guide
+/// and the player's ends-at line cannot disagree about whether the household reads `21:40` or
+/// `9:40 PM`.
+///
+/// Its one caller is the Live TV guide (`screens/livetv.rs`, programme times), which reads the UTC
+/// seconds off the clock once and keeps the offset beside them; the test below pins the reading it
+/// builds.
+pub(crate) fn time_of_day_at(unix_s: i64, offset_s: i64) -> String {
     let s = (unix_s + offset_s).rem_euclid(86_400);
-    format!("{:02}:{:02}", s / 3600, s % 3600 / 60)
+    let hour = u8::try_from(s / 3600).unwrap_or(0);
+    let minute = u8::try_from(s % 3600 / 60).unwrap_or(0);
+    time_of_day(LocalTime { hour, minute })
 }
 
 /// Playback clock — "1:23:45" past the hour, else "3:45" (scrubber clocks, chapter stamps).
@@ -91,6 +102,196 @@ pub(crate) fn clock(ms: i64) -> String {
         format!("{h}:{m:02}:{sec:02}")
     } else {
         format!("{m}:{sec:02}")
+    }
+}
+
+/// A wall-clock reading in the viewer's LOCAL time: `hour` 0..24, `minute` 0..60.
+///
+/// A value, not a clock: everything that decides what to draw from it takes one of these, so the
+/// decision is testable without a wall clock anywhere in the test.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct LocalTime {
+    pub(crate) hour: u8,
+    pub(crate) minute: u8,
+}
+
+thread_local! {
+    /// The last resolved reading, with the epoch SECOND it was read at. The transport redraws on
+    /// every clock tick and the detail hero on every scroll frame; one comparison per frame is the
+    /// difference between a display capability and a per-frame `localtime_r` and its lock.
+    static LOCAL_NOW: std::cell::Cell<Option<(libc::time_t, LocalTime)>> = const { std::cell::Cell::new(None) };
+}
+
+/// **The television's local wall clock, or `None` when the platform cannot answer.**
+///
+/// The only wall-clock read in `ui/`, and it is a DISPLAY capability. `check-deps.sh`'s `wall` rule
+/// keeps `Instant::now`/`SystemTime::now` out of this layer so logical state ticks on the frame
+/// clock instead (spec §4.1) — and this is the case that rule cannot cover, because the hour on the
+/// viewer's own watch is not a function of frame time. It therefore reaches neither logical state,
+/// nor the ruler, nor anything stored or replayed as state: a label is the whole of its output, and
+/// it is read at draw time only.
+///
+/// It reads `CLOCK_REALTIME` and asks the C library for the local offset, which is the ONLY source
+/// this app has: webOS's `localeInfo` carries a clock FORMAT (`i18n::Clock`) and no time zone, and
+/// nothing in the tree has ever asked it for one. `docs/parity-gaps.md` records the consequence —
+/// `localtime_r` may not follow a user's own timezone adjustment on webOS 4.5 — so a wrong answer
+/// here is possible and is treated as one: the caller draws the line only when this returns a
+/// reading, and no behaviour of the app depends on it.
+///
+/// Cached per epoch SECOND (`LOCAL_NOW`). Main thread only, like every other draw capability.
+pub(crate) fn local_now() -> Option<LocalTime> {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `clock_gettime` writes exactly one `timespec` into memory we own, and takes its
+    // clock id by value.
+    if unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts) } != 0 {
+        return None;
+    }
+    // `time_t` is the C library's own width on this target (32-bit on the television, 64-bit on a
+    // host) and is carried as-is: converting it would be a no-op on one and a narrowing on the
+    // other, and nothing here does arithmetic on it.
+    let secs = ts.tv_sec;
+    if let Some((at, cached)) = LOCAL_NOW.with(std::cell::Cell::get) {
+        if at == secs {
+            return Some(cached);
+        }
+    }
+    // SAFETY: `localtime_r` is the reentrant door (`localtime` returns a shared static, which a
+    // second reader on a worker thread would race); it writes into the `tm` we own and answers
+    // NULL when the time cannot be converted.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&ts.tv_sec, &mut tm) }.is_null() {
+        return None;
+    }
+    // A `tm` outside its own field range is not a reading, and must not become one.
+    let now = LocalTime {
+        hour: u8::try_from(tm.tm_hour).ok()?,
+        minute: u8::try_from(tm.tm_min).ok()?,
+    };
+    LOCAL_NOW.with(|slot| slot.set(Some((secs, now))));
+    Some(now)
+}
+
+/// Does this session print clock times on a 12-hour dial?
+///
+/// The authoritative answer is the television's own (`localeInfo.clock`, resolved into
+/// `nj_platform::i18n::LocaleContext::clock`): `H12`/`H24` are explicit settings. `Locale`, the
+/// default, means "the locale's own convention", and of the four shipped UI languages that is the
+/// 12-hour form for English alone — es-ES, be-BY and ru-RU all write `21:40`. It is the LANGUAGE
+/// and not the formatting LOCALE because the language is what the viewer chose in Settings; an
+/// `en-GB` formatting locale strictly prefers 24-hour and is the one case this cannot see.
+fn twelve_hour_clock() -> bool {
+    use nj_platform::i18n::{Clock, Language};
+    match nj_platform::i18n::current().clock() {
+        Clock::H12 => true,
+        Clock::H24 => false,
+        Clock::Locale => nj_platform::i18n::current().language() == Language::En,
+    }
+}
+
+/// A clock time as the viewer's settings spell it — `21:40`, or `9:40 PM` on a 12-hour dial.
+///
+/// Numerals and the separator are the plain ASCII ones, like every other playback clock in the app
+/// ([`clock`]), and NOT the formatting locale's `DecimalFormatter` output: this string is drawn in
+/// the transport's own clock row, and a viewer reading it in a second numeral system beside the
+/// elapsed clock would be looking at two clocks from two different worlds. The HOUR CYCLE and the
+/// day period are the only localized decisions, which is the right split — that is what the
+/// television's clock setting actually changes.
+pub(crate) fn time_of_day(at: LocalTime) -> String {
+    if twelve_hour_clock() {
+        let hour = match at.hour % 12 {
+            0 => 12,
+            hour => hour,
+        };
+        let period = if at.hour < 12 {
+            nj_platform::i18n::msg::core_day_period_am()
+        } else {
+            nj_platform::i18n::msg::core_day_period_pm()
+        };
+        format!("{hour}:{:02} {period}", at.minute)
+    } else {
+        format!("{}:{:02}", at.hour, at.minute)
+    }
+}
+
+/// When a playback with `remaining_ms` left lands on the viewer's clock — `None` when there is
+/// nothing to promise: an unknown duration (a live stream), or one already at its end.
+///
+/// Rounded to the NEAREST minute, because this is a promise the viewer holds against their own
+/// watch. [`time_left`] rounds UP because a countdown must not reach zero before the last second,
+/// which is the opposite requirement — and flooring, the third option, would name the minute
+/// before last for the whole of the final one. It wraps through midnight, the ordinary case for a
+/// film started late, and deliberately does not name the date: a viewer watching a film cross
+/// midnight does not need to be told which day they are in.
+pub(crate) fn ends_at(now: LocalTime, remaining_ms: i64) -> Option<LocalTime> {
+    if remaining_ms <= 0 {
+        return None;
+    }
+    let now_minute = i64::from(now.hour) * 60 + i64::from(now.minute);
+    let at = (now_minute + remaining_ms.saturating_add(30_000) / 60_000).rem_euclid(24 * 60);
+    Some(LocalTime {
+        hour: u8::try_from(at / 60).ok()?,
+        minute: u8::try_from(at % 60).ok()?,
+    })
+}
+
+/// The ends-at SENTENCE for one already-resolved local minute — `"Ends at 9:40 PM"`.
+///
+/// The prewarm's door: it resolves the minute once ([`ends_at`]) and then warms this string, so
+/// the text it uploads is the very text the draw asks for rather than a second reading of the
+/// clock that could land in the next minute.
+pub(crate) fn ends_at_sentence(at: LocalTime) -> String {
+    nj_platform::i18n::msg::core_ends_at(&time_of_day(at))
+}
+
+/// [`ends_at`] off the live wall clock — the line the player HUD and the detail hero both draw.
+/// ONE home for it: the two surfaces promise the same time about the same item, and a second
+/// spelling is exactly the drift this module exists to prevent.
+pub(crate) fn ends_at_line(remaining_ms: i64) -> Option<String> {
+    ends_at(local_now()?, remaining_ms).map(ends_at_sentence)
+}
+
+#[cfg(test)]
+#[test]
+fn the_ends_at_minute_is_a_promise_rounded_through_midnight() {
+    let at = |hour, minute| LocalTime { hour, minute };
+    // 40 min 20 s left at 21:12 lands at 21:52 — the NEAREST minute, not the next one.
+    assert_eq!(ends_at(at(21, 12), 40 * 60_000 + 20_000), Some(at(21, 52)));
+    // …and the 40 s above the half-minute rounds UP rather than naming the minute before last.
+    assert_eq!(ends_at(at(21, 12), 40 * 60_000 + 40_000), Some(at(21, 53)));
+    // A film started late crosses midnight; the date is not part of the promise.
+    assert_eq!(ends_at(at(23, 30), 45 * 60_000), Some(at(0, 15)));
+    assert_eq!(ends_at(at(23, 59), 60_000), Some(at(0, 0)));
+    // Nothing to promise: an unknown duration, a live stream, an item already at its end.
+    assert_eq!(ends_at(at(10, 0), 0), None);
+    assert_eq!(ends_at(at(10, 0), -1), None);
+}
+
+#[cfg(test)]
+#[test]
+fn the_clock_time_follows_the_televisions_hour_cycle() {
+    let at = |hour, minute| LocalTime { hour, minute };
+    let _en = nj_platform::i18n::language_on_this_thread_for_test(nj_platform::i18n::Preference::En);
+    // English takes the 12-hour form under `Clock::Locale`, with the day period after it.
+    assert_eq!(time_of_day(at(21, 40)), "9:40 PM");
+    assert_eq!(time_of_day(at(0, 5)), "12:05 AM");
+    assert_eq!(time_of_day(at(12, 0)), "12:00 PM");
+    assert_eq!(ends_at_sentence(at(21, 40)), "Ends at 9:40 PM");
+}
+
+#[cfg(test)]
+#[test]
+fn a_24_hour_ui_language_writes_the_clock_without_a_day_period() {
+    let at = |hour, minute| LocalTime { hour, minute };
+    for language in [
+        nj_platform::i18n::Preference::Es,
+        nj_platform::i18n::Preference::Be,
+        nj_platform::i18n::Preference::Ru,
+    ] {
+        let _guard = nj_platform::i18n::language_on_this_thread_for_test(language);
+        assert_eq!(time_of_day(at(21, 40)), "21:40", "{}", language.tag());
+        // No zero padding: the locale's own `H:mm`, not `HH:mm`.
+        assert_eq!(time_of_day(at(9, 40)), "9:40", "{}", language.tag());
+        assert_eq!(time_of_day(at(0, 0)), "0:00", "{}", language.tag());
     }
 }
 
@@ -208,17 +409,22 @@ pub(crate) fn resolution(res: &str, width: i64, height: i64) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::resolution;
+    use super::{resolution, time_of_day, time_of_day_at, LocalTime};
 
     /// A time of day is the local wall clock: the offset applies, and it wraps past midnight.
     #[test]
     fn a_time_of_day_reads_on_the_local_clock() {
-        let t = super::time_of_day;
         let utc_0730 = 1_765_092_600; // 2025-12-07T07:30:00Z
-        assert_eq!(t(utc_0730, 0), "07:30");
-        assert_eq!(t(utc_0730, 11 * 3600), "18:30");
-        assert_eq!(t(utc_0730, -8 * 3600), "23:30");
-        assert_eq!(t(utc_0730, 5 * 3600 + 45 * 60), "13:15");
+        let at = |hour, minute| time_of_day(LocalTime { hour, minute });
+        // The zone offset is the caller's and the reading is built from it; the hour CYCLE and the
+        // day period stay `time_of_day`'s decision, which is why these compare against it rather
+        // than spelling "18:30" (`the_clock_time_follows_the_televisions_hour_cycle` owns that).
+        assert_eq!(time_of_day_at(utc_0730, 0), at(7, 30));
+        assert_eq!(time_of_day_at(utc_0730, 11 * 3600), at(18, 30));
+        assert_eq!(time_of_day_at(utc_0730, -8 * 3600), at(23, 30));
+        assert_eq!(time_of_day_at(utc_0730, 5 * 3600 + 45 * 60), at(13, 15));
+        // Midnight wraps instead of naming hour 24.
+        assert_eq!(time_of_day_at(utc_0730, 17 * 3600), at(0, 30));
     }
 
     /// The mapping is fed PMS's own values, and PMS string-encodes them — including the ones that

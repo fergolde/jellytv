@@ -16,10 +16,35 @@ pub(crate) fn listable(it: &BaseItemDto) -> bool {
     matches!(it.kind.as_str(), "Movie" | "Series" | "Season" | "Episode" | "TvChannel")
 }
 
+/// A plain `Video`/`MusicVideo` — what a Home Videos or Music Videos library holds — that is
+/// genuinely MIDWAY THROUGH: the one thing Continue Watching draws of those two types.
+///
+/// [`listable`] keeps both out of every shelf and grid (a Home Videos library's items are its own
+/// grid's business, listed by the item types its view asks for), so the deck's own admission has to
+/// name them or "Continue Watching" can only ever show films and shows. What that row then draws is
+/// a film's: `row_kind` leaves both at kind 0, which is what gives them the poster's amber resume
+/// bar and makes `metadata::resume_ns` resume them on OK.
+///
+/// A `Video` carrying an `ExtraType` is a trailer or a featurette — `convert::item_kind` keeps those
+/// clips, never films — so it is not this. The position must also survive the ticks→ms conversion
+/// [`row`] performs, so this answer and the row's own `resume_ms` cannot disagree.
+pub(crate) fn resumed_video(it: &BaseItemDto) -> bool {
+    matches!(it.kind.as_str(), "Video" | "MusicVideo")
+        && it.extra_type.is_none()
+        && ticks::to_ms(it.user_data.as_ref().map_or(0, |u| u.playback_position_ticks)) > 0
+}
+
 /// `UserData.LastPlayedDate` as unix seconds, 0 for never — Continue Watching's merge order.
 pub(crate) fn last_played(it: &BaseItemDto) -> i64 {
     it.user_data.as_ref().and_then(|u| u.last_played_date.as_deref()).map(convert::iso_to_unix).unwrap_or(0)
 }
+
+/// The row kind of a **folder** — a directory inside a library, listed by a non-recursive page
+/// (`jf::api::lists_as_directory`). It is this data layer's to name and not a Plex type, so it
+/// takes the next free slot after [`KIND_COLLECTION`](crate::catalog_fetch::KIND_COLLECTION) and
+/// [`KIND_CHANNEL`](crate::catalog_fetch::KIND_CHANNEL). A folder is a CONTAINER: it is opened,
+/// never played, so it carries no resume point and no watch state of its own.
+pub(crate) const KIND_FOLDER: c_int = 6;
 
 fn row_kind(jf_type: &str) -> c_int {
     match jf_type {
@@ -27,6 +52,7 @@ fn row_kind(jf_type: &str) -> c_int {
         "Season" => 2,
         "Episode" => 3,
         "BoxSet" => KIND_COLLECTION,
+        "Folder" => KIND_FOLDER,
         "TvChannel" => KIND_CHANNEL,
         _ => 0,
     }
@@ -66,22 +92,28 @@ pub(crate) fn row(it: &BaseItemDto, sid: ServerId, sec: i64) -> PmsMovie {
     };
     m.unwatched = match kind {
         1 | 2 => viewed_leaves == 0 && leaves > 0,
-        KIND_COLLECTION | KIND_CHANNEL => false,
+        KIND_COLLECTION | KIND_CHANNEL | KIND_FOLDER => false,
         _ => !ud.played,
     };
     m.watched = match kind {
         1 | 2 => leaves > 0 && viewed_leaves >= leaves,
-        KIND_COLLECTION | KIND_CHANNEL => false,
+        KIND_COLLECTION | KIND_CHANNEL | KIND_FOLDER => false,
         _ => ud.played,
     };
-    if kind == KIND_COLLECTION {
+    if kind == KIND_COLLECTION || kind == KIND_FOLDER {
         m.child_count = it.child_count.unwrap_or(0).max(0);
+    }
+    // …and only a FOLDER says how much of what it holds is unwatched. It is the same server field
+    // a season's leaves are counted with above (`UserData.UnplayedItemCount`), read here for the
+    // one kind whose tile has no artwork to carry that answer instead.
+    if kind == KIND_FOLDER {
+        m.unplayed_count = ud.unplayed_item_count.unwrap_or(0).max(0);
     }
     m.title = clean(&it.name);
     m.year = it.production_year.unwrap_or(0) as c_int;
     m.rating = clean(it.official_rating.as_deref().unwrap_or(""));
     m.dur_ns = ticks::to_ms(it.run_time_ticks.unwrap_or(0)) * 1_000_000;
-    m.resume_ms = if kind == KIND_COLLECTION { 0 } else { ticks::to_ms(ud.playback_position_ticks) };
+    m.resume_ms = if matches!(kind, KIND_COLLECTION | KIND_FOLDER) { 0 } else { ticks::to_ms(ud.playback_position_ticks) };
     // Poster: an episode wears its series' poster (its own image is a 16:9 still, kept in `still`
     // for landscape tiles); a season without one of its own borrows the series'.
     (m.thumb, m.still) = images::poster_and_still(it);
@@ -182,6 +214,77 @@ mod tests {
         assert_eq!(m.show_rk, ids::intern("bbbbbbbbbbbbb000000000000000000c").to_string());
     }
 
+    /// **A folder is a container row**, not a film: it is opened, never played, so it has no resume
+    /// point and no watch state of its own — and it keeps the child count the server sent, which is
+    /// the one fact that says how much is inside it.
+    ///
+    /// This is the one place the row builder deliberately DIVERGES from the Plex facade
+    /// (`convert::item` + `parse_item`), which has no folder type at all and would fold a directory
+    /// into kind 0: nothing in the Plex vocabulary is a folder, so there is nothing to agree with.
+    #[test]
+    fn a_folder_row_is_a_container_with_no_watch_state() {
+        let folder = dto(r#"{"Id":"36edf81507b5c8eda566778b2a316c29","Type":"Folder",
+            "Name":"Season 1 extras","ChildCount":7,
+            "UserData":{"PlaybackPositionTicks":600000000,"Played":true}}"#);
+        let m = row(&folder, ServerId::UNSET, 12);
+        assert_eq!((m.kind, m.sec), (KIND_FOLDER, 12));
+        assert_eq!((m.title.as_str(), m.child_count), ("Season 1 extras", 7));
+        assert!(!m.watched && !m.unwatched, "a folder has no watch state of its own");
+        assert_eq!(m.resume_ms, 0, "and nothing to resume");
+        assert!(m.thumb.is_empty() && m.still.is_empty(),
+            "a folder carries no art, so its cell names itself (the grid's artless rule)");
+    }
+
+    /// **A folder says how many of its files are still unwatched** — its share of the one indicator
+    /// the grid can show about a directory it has not opened (spec `bibliotecas-carpetas-pills`
+    /// C2). It is `UserData.UnplayedItemCount`, the field shows and seasons have counted their
+    /// leaves with since the port; a container is where a count of leaves MEANS something, so a
+    /// film never carries one and neither does a collection, which has no watch state at all.
+    #[test]
+    fn a_folder_counts_the_files_inside_it_still_unwatched() {
+        let folder = dto(r#"{"Id":"36edf81507b5c8eda566778b2a316c29","Type":"Folder",
+            "Name":"Season 1 extras","ChildCount":9,
+            "UserData":{"UnplayedItemCount":3,"Played":false}}"#);
+        let m = row(&folder, ServerId::UNSET, 12);
+        assert_eq!(m.kind, KIND_FOLDER);
+        assert_eq!((m.child_count, m.unplayed_count), (9, 3));
+        // No count (or no `UserData` at all) is ABSENT, not zero-of-everything-watched: the
+        // indicator only ever appears on a count the server actually sent.
+        for json in [
+            r#"{"Id":"36edf81507b5c8eda566778b2a316c29","Type":"Folder","Name":"Extras","ChildCount":4}"#,
+            r#"{"Id":"36edf81507b5c8eda566778b2a316c29","Type":"Folder","Name":"Extras","ChildCount":4,
+                "UserData":{"Played":true}}"#,
+        ] {
+            assert_eq!(row(&dto(json), ServerId::UNSET, 0).unplayed_count, 0, "{json}");
+        }
+        // PRESERVE: a leaf carries no such count, whatever the server sent with it — a film has
+        // no leaves inside it, so the field a folder's caption draws stays 0.
+        for json in [
+            r#"{"Id":"36edf81507b5c8eda566778b2a316c29","Type":"Movie","Name":"F",
+                "UserData":{"UnplayedItemCount":2,"Played":false}}"#,
+            r#"{"Id":"eeeeeeeeeeeee000000000000000000f","Type":"BoxSet","Name":"Trilogy",
+                "ChildCount":3,"UserData":{"UnplayedItemCount":2}}"#,
+        ] {
+            assert_eq!(row(&dto(json), ServerId::UNSET, 0).unplayed_count, 0, "{json}");
+        }
+    }
+
+    /// PRESERVE: a plain `Video`/`MusicVideo` — what a Home Videos or Music Videos library holds —
+    /// is a row that plays like a film, exactly as `convert::item_kind` reads it. Only the folder
+    /// is new.
+    #[test]
+    fn a_plain_video_still_reads_as_a_playable_row() {
+        for t in ["Video", "MusicVideo", "Movie"] {
+            let it = dto(&format!(r#"{{"Id":"36edf81507b5c8eda566778b2a316c29","Type":"{t}",
+                "Name":"Holiday","RunTimeTicks":600000000,"UserData":{{"Played":false}}}}"#));
+            let m = row(&it, ServerId::UNSET, 0);
+            assert_eq!(m.kind, 0, "{t} opens like a film");
+            assert_eq!(m.title, "Holiday");
+            assert_eq!(m.dur_ns, 60_000 * 1_000_000, "{t}");
+            assert!(m.unwatched, "{t}");
+        }
+    }
+
     #[test]
     fn only_the_four_listable_types_list() {
         for (t, ok) in [("Movie", true), ("Series", true), ("Season", true), ("Episode", true),
@@ -189,6 +292,104 @@ mod tests {
         {
             assert_eq!(listable(&BaseItemDto { kind: t.into(), ..Default::default() }), ok, "{t}");
         }
+    }
+
+    /// One `BaseItemDto` of type `t`, a minute long, a poster, and `ticks` into it.
+    fn item(id: &str, t: &str, name: &str, extra: &str, ticks: i64) -> BaseItemDto {
+        dto(&format!(r#"{{"Id":"{id}","Type":"{t}","Name":"{name}",
+            "RunTimeTicks":600000000,"ImageTags":{{"Primary":"p"}}{extra},
+            "UserData":{{"PlaybackPositionTicks":{ticks},"Played":false}}}}"#))
+    }
+
+    /// **Continue Watching draws a Home Videos / Music Videos item that is genuinely midway
+    /// through** — the type pair the deck was missing, because a Home Videos library's rows are all
+    /// `Video` and a Music Videos library's all `MusicVideo`, neither of which any listing type
+    /// names. The row it draws is a film's: kind 0, so the poster's amber resume bar and the
+    /// watched disc work, and `resume_ms` set, which is what `metadata::resume_ns` hands the player
+    /// on OK — "continue from where it stopped".
+    #[test]
+    fn the_deck_draws_a_resumed_home_video_and_a_resumed_music_video() {
+        let deck = [
+            item("36edf81507b5c8eda566778b2a316c29", "Movie", "Film", "", 300_000_000),
+            item("46edf81507b5c8eda566778b2a316c29", "Video", "Home video", "", 300_000_000),
+            item("56edf81507b5c8eda566778b2a316c29", "MusicVideo", "Music video", "", 300_000_000),
+        ];
+        let built = super::super::project_jf(&[], &deck, ServerId::from_raw(2));
+        let got: Vec<(&str, c_int, i64)> =
+            built.cw.iter().map(|c| (c.m.title.as_str(), c.m.kind, c.m.resume_ms)).collect();
+        assert_eq!(got, [
+            ("Film", 0, 30_000),
+            ("Home video", 0, 30_000),
+            ("Music video", 0, 30_000),
+        ]);
+        for c in &built.cw {
+            assert!(c.m.resume_frac().is_some(), "{} draws the amber resume bar", c.m.title);
+            assert_eq!(crate::metadata::resume_ns(c.m.resume_ms, c.m.dur_ns / 1_000_000),
+                30_000 * 1_000_000, "{} resumes where it stopped", c.m.title);
+        }
+    }
+
+    /// PRESERVE: no OTHER type joins the deck. A `Video` with no position in it (nothing to
+    /// continue), a `Video` that is an EXTRA — `convert::item_kind` keeps a trailer a clip, not a
+    /// film — and audio, books, photos, folders and collections are not rows here however far into
+    /// them the server says the viewer is. The request widened the deck to Home Videos and Music
+    /// Videos, and to nothing else.
+    #[test]
+    fn the_deck_admits_no_new_type_other_than_a_resumed_video() {
+        let extra = r#","ExtraType":"Trailer""#;
+        let unstarted = item("36edf81507b5c8eda566778b2a316c29", "Video", "Unstarted", "", 0);
+        let trailer = item("46edf81507b5c8eda566778b2a316c29", "Video", "Trailer", extra, 300_000_000);
+        for (what, it) in [("an unstarted Video", unstarted), ("a trailer", trailer)] {
+            let built = super::super::project_jf(&[], &[it], ServerId::from_raw(2));
+            assert!(built.cw.is_empty(), "{what} is not a Continue Watching row");
+        }
+        for t in ["Audio", "AudioBook", "Book", "Photo", "Folder", "BoxSet"] {
+            let it = item("36edf81507b5c8eda566778b2a316c29", t, "Not video", "", 300_000_000);
+            let built = super::super::project_jf(&[], &[it], ServerId::from_raw(2));
+            assert!(built.cw.is_empty(), "{t} is not a Continue Watching row");
+        }
+    }
+
+    /// PRESERVE, and the differential this change owes: the deck still draws every type it drew
+    /// before, with the row it drew before, and a shelf is untouched — `listable` is deliberately
+    /// NOT widened, because it also gates a library's own shelves, the Related row and collection
+    /// pages, none of which this request is about. A Home Videos item is therefore still not a
+    /// "Recently Added" row, while a film beside it still is.
+    #[test]
+    fn a_video_is_still_not_a_shelf_row_and_the_old_deck_rows_are_unchanged() {
+        let sid = ServerId::from_raw(2);
+        let deck = [
+            item("36edf81507b5c8eda566778b2a316c29", "Movie", "Film", "", 300_000_000),
+            item("46edf81507b5c8eda566778b2a316c29", "Series", "Show", "", 0),
+            item("56edf81507b5c8eda566778b2a316c29", "Season", "Season 1", "", 0),
+            item("66edf81507b5c8eda566778b2a316c29", "Episode", "Episode 1", "", 300_000_000),
+        ];
+        let built = super::super::project_jf(&[], &deck, sid);
+        let got: Vec<(&str, c_int, i64)> =
+            built.cw.iter().map(|c| (c.m.title.as_str(), c.m.kind, c.m.resume_ms)).collect();
+        assert_eq!(got, [
+            ("Film", 0, 30_000),
+            ("Show", 1, 0),
+            ("Season 1", 2, 0),
+            ("Episode 1", 3, 30_000),
+        ]);
+        // A shelf keeps the `listable` filter it always had: Home Videos and Music Videos items
+        // are still the grid's, not a Home row's.
+        let shelf = crate::jf::JfShelf {
+            identifier: "home.movies.recent".into(),
+            title: "Recently Added in Home Videos".into(),
+            key: String::new(),
+            section: 7,
+            library: "Home Videos".into(),
+            items: vec![
+                item("36edf81507b5c8eda566778b2a316c30", "Video", "Home video", "", 300_000_000),
+                item("46edf81507b5c8eda566778b2a316c30", "MusicVideo", "Music video", "", 0),
+                item("56edf81507b5c8eda566778b2a316c30", "Movie", "Film", "", 0),
+            ],
+        };
+        let built = super::super::project_jf(&[shelf], &[], sid);
+        let titles: Vec<&str> = built.shelves[0].items.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(titles, ["Film"]);
     }
 
     /// **A Live TV channel is a row that plays.** It lists (the channel listing and Home's On Now

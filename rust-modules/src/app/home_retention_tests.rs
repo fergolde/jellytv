@@ -241,22 +241,50 @@ fn hero_edge_keys_page_without_seating_a_pager_or_leaving_the_control() {
     }
 }
 
+/// **A pill the favourite switch removes recovers to Home, not the profile chip** — the strip's own
+/// reconcile, now that a pill is a LIBRARY (spec `bibliotecas-carpetas-pills`, S1/S5): switching the
+/// last favourites off takes the library doors away, which renumbers Search and the chip under a
+/// cursor that was standing on a library.
 #[test]
-fn a_removed_home_type_tab_recovers_to_home_not_the_profile_chip() {
+fn a_removed_home_library_tab_recovers_to_home_not_the_profile_chip() {
     let _guard = nj_base::testlock::serial();
+    // The favourite set is resolved against the RECORDED per-profile answer, so this needs a
+    // session of its own: without one the never-empty floor pins a single library and there is no
+    // third pill to lose.
+    let session = crate::catalog::session::TempSession::new("home-removed-library-tab");
+    session.watching("synthetic-removed-library-tab");
+    crate::catalog::reset_servers_for_test();
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) { crate::catalog::reset_servers_for_test(); }
+    }
+    let _cleanup = Cleanup;
+    let own = crate::catalog::register_for_test("home-tab-own", "127.0.0.1", 17, "synthetic", "fixture");
+    let shared = crate::catalog::register_for_test("home-tab-shared", "127.0.0.1", 18, "synthetic", "fixture");
+    crate::catalog::set_current(own);
     let mut d = Dispatcher::<AppHost>::new();
     let mut rig = Bridge::for_test(|| 0);
     rig.stores.hubs.seed_for_test(3, crate::catalog_fetch::HubState::Ready);
+    rig.stores.browse.borrow_mut().seed_registered_table_for_test([own, shared]);
     frame(&mut d, &mut rig, AppArg::Home, tick(0), vec![]);
     frame(&mut d, &mut rig, AppArg::Home, tick(1), vec![]);
-    let entry = d.nav.top_page().unwrap().id;
-    let movies = crate::screens::home::STRIP_MOVIES_ELEM;
-    d.nav.tabs.strip.push(crate::ui::containers::tabs::StripMember::new(movies,
-        crate::ui::Rect::new(800.0, 50.0, 160.0, 60.0)));
-    d.set_focus_in(Some(FocusKey { entry, elem: movies }), Some(crate::ui::containers::tabs::STRIP));
-    // Republish the current empty-library strip: the previous Movies destination is gone.
+    // …and a THIRD favourite, switched on after the profile's own answer was resolved, so the
+    // third pill sits at an offset no strip without it publishes (`Home=+0`, `Search=+N+1` and
+    // the chip `+N+2` all move down).
+    rig.stores.browse.borrow_mut().set_pinned_for_test(2, true);
     frame(&mut d, &mut rig, AppArg::Home, tick(2), vec![]);
-    assert!(!d.nav.tabs.strip.iter().any(|member| member.elem == movies));
+    let entry = d.nav.top_page().unwrap().id;
+    let library_pill = crate::ui::dispatch::STRIP_BASE + 3;
+    assert!(d.nav.tabs.strip.iter().any(|member| member.elem == library_pill),
+        "premise: every favourite library has a pill of its own; members={:?}",
+        d.nav.tabs.strip.iter().map(|m| m.elem).collect::<Vec<_>>());
+    d.set_focus_in(Some(FocusKey { entry, elem: library_pill }), Some(crate::ui::containers::tabs::STRIP));
+    // The switch turns them all off: the library doors are withdrawn.
+    for index in 0..4 {
+        rig.stores.browse.borrow_mut().set_pinned_for_test(index, false);
+    }
+    frame(&mut d, &mut rig, AppArg::Home, tick(3), vec![]);
+    assert!(!d.nav.tabs.strip.iter().any(|member| member.elem == library_pill));
     assert_eq!(d.focus(), Some(FocusKey { entry, elem: crate::screens::home::STRIP_HOME_ELEM }));
 }
 

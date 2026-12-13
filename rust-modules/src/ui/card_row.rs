@@ -929,11 +929,37 @@ pub(crate) fn poster_label(item: &TileFacts<'_>) -> TileLabel {
     label
 }
 
+/// **A folder's caption is what is inside it still unwatched** — the indicator the owner asked for
+/// on the folders a documentaries library lists (spec `bibliotecas-carpetas-pills` C2: "tienes que
+/// añadir un indicador con los archivos sin ver que contienen cada carpeta").
+///
+/// It is the one rung that is a CLAIM ABOUT CONTENTS rather than the item's own date, so it sits
+/// before the year fallback and swallows it: a directory has no release year to fall back to (the
+/// row leaves `year` 0), and a folder the server sent no count for says nothing, exactly as an
+/// undated film does.
+///
+/// The words are the Library's own filter chip — `browse.library.genre_unwatched` over
+/// [`crate::ui::fmt::item_count`] — so "12 items · Unwatched" is spelled by the same message that
+/// already spells it one control above the grid, and no locale file grows a third "unwatched" for
+/// one caption.
+fn folder_caption(m: &TileFacts<'_>) -> Option<std::ffi::CString> {
+    folder_count_text(m.unplayed_count).and_then(|s| std::ffi::CString::new(s).ok())
+}
+
+/// The folder indicator as plain text ("12 items \u{b7} Unwatched"), shared by the focused
+/// caption above and the neutral tile's own count line below: one wording in both places.
+pub(crate) fn folder_count_text(unplayed: i64) -> Option<String> {
+    (unplayed > 0).then(|| nj_platform::i18n::msg::browse_library_genre_unwatched(
+        &crate::ui::fmt::item_count(unplayed)))
+}
+
 pub(crate) fn focused_caption(m: &TileFacts<'_>, is_continue: bool) -> Option<std::ffi::CString> {
     if is_continue {
         return cw_caption(m);
     }
-    let s = if m.kind == TileKind::Collection {
+    let s = if m.kind == TileKind::Folder {
+        return folder_caption(m);
+    } else if m.kind == TileKind::Collection {
         // A collection is its size, never a year: the members span several, and PMS sends none.
         crate::ui::fmt::item_count(m.child_count)
     } else if m.kind == TileKind::Episode && m.ep_index > 0 {
@@ -1501,6 +1527,27 @@ mod tests {
         assert_eq!(caption(0, 0).as_deref(), Some("0 items"));
         let film = TileFacts { year: 1999, child_count: 3, ..Default::default() };
         assert_eq!(super::focused_caption(&film, false).unwrap().to_str().unwrap(), "1999");
+    }
+
+    /// A FOLDER's caption is how many of its files are still unwatched — the indicator the owner
+    /// asked for on the folders a documentaries library lists (spec `bibliotecas-carpetas-pills`
+    /// C2). The words are the Library's own filter chip (`browse.library.genre_unwatched` over
+    /// `fmt::item_count`) rather than a new phrase, so no locale file grows a third spelling of
+    /// "unwatched" for one caption.
+    #[test]
+    fn a_folder_caption_counts_the_files_still_unwatched() {
+        use crate::ui::tile::{TileFacts, TileKind};
+        let caption = |unplayed_count| super::focused_caption(&TileFacts {
+            kind: TileKind::Folder, unplayed_count, ..Default::default()
+        }, false).map(|c| c.into_string().unwrap());
+        assert_eq!(caption(12).as_deref(), Some("12 items · Unwatched"));
+        assert_eq!(caption(1).as_deref(), Some("1 item · Unwatched"));
+        assert_eq!(caption(0), None, "nothing unwatched is no claim at all");
+        // A folder is never dated, and its caption is about what is inside it: it must not fall
+        // through to the year rung every other kind uses.
+        let dated = TileFacts { kind: TileKind::Folder, year: 1999, unplayed_count: 0,
+            ..Default::default() };
+        assert_eq!(super::focused_caption(&dated, false), None);
     }
 
     #[test]

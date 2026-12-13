@@ -815,6 +815,16 @@ mod tests {
                 .and_then(|r| r.strip_prefix('.')),
             Some("nightly")
         );
+        // The fourth install keeps the prefix on purpose: `flavour()`, the runtime root, the session
+        // file and `capture::default_port` are all derived from this one strip, so a JellyTV build
+        // that named itself something outside `com.sostk.nativejelly.…` would answer `None` here
+        // and take the SHIPPED install's `/tmp` root, capture port and sign-in file.
+        assert_eq!(
+            "com.sostk.nativejelly.jellytv"
+                .strip_prefix(super::STABLE_APP_ID)
+                .and_then(|r| r.strip_prefix('.')),
+            Some("jellytv")
+        );
         // The real one must agree with the real id, whatever this binary turned out to be.
         assert_eq!(
             super::flavour().is_some(),
@@ -837,9 +847,11 @@ mod tests {
         let stable = super::resolve_runtime_dir(None, None, super::STABLE_APP_ID);
         let debug = super::resolve_runtime_dir(None, None, "com.sostk.nativejelly.debug");
         let nightly = super::resolve_runtime_dir(None, None, "com.sostk.nativejelly.nightly");
+        let jellytv = super::resolve_runtime_dir(None, None, "com.sostk.nativejelly.jellytv");
         assert_eq!(stable, std::path::Path::new("/tmp"));
         assert_eq!(debug, std::path::Path::new("/tmp/com.sostk.nativejelly.debug"));
         assert_eq!(nightly, std::path::Path::new("/tmp/com.sostk.nativejelly.nightly"));
+        assert_eq!(jellytv, std::path::Path::new("/tmp/com.sostk.nativejelly.jellytv"));
         assert_ne!(
             stable.join("nativejelly-events.log"),
             debug.join("nativejelly-events.log")
@@ -848,7 +860,11 @@ mod tests {
             debug.join("nativejelly-events.log"),
             nightly.join("nativejelly-events.log")
         );
-        for flavoured in [&debug, &nightly] {
+        assert_ne!(
+            nightly.join("nativejelly-events.log"),
+            jellytv.join("nativejelly-events.log")
+        );
+        for flavoured in [&debug, &nightly, &jellytv] {
             let name = flavoured.file_name().unwrap().to_string_lossy().into_owned();
             assert!(
                 !name.starts_with("nativejelly-"),

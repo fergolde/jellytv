@@ -44,19 +44,40 @@ fn focused_grid_labels_keep_the_shared_trailing_fact_including_under_a_menu() {
         "the still overlay carries the episode address; the focus caption adds its release date");
 }
 
+/// **A folder's focus caption says how much inside it is still unwatched** — owner report on the
+/// folders a documentaries library lists (spec `bibliotecas-carpetas-pills` C2): "en las librerias
+/// que tienen carpetas como los documentales, tienes que añadir un indicador con los archivos sin
+/// ver que contienen cada carpeta".
+///
+/// Graded through [`super::parts::grid_label`], the grid's own label construction, so the rule is
+/// read where the grid reads it. A folder with nothing left to watch captions nothing: the
+/// indicator is a claim about unwatched files, and "0 items · Unwatched" is not one.
+#[test]
+fn a_folder_captions_how_many_of_its_files_are_unwatched() {
+    let folder = PmsMovie { kind: crate::catalog_fetch::jf_row::KIND_FOLDER,
+        title: "Extras".into(), child_count: 9, unplayed_count: 3, ..Default::default() };
+    let label = super::parts::grid_label(&folder);
+    assert_eq!(label.title.unwrap().to_str().unwrap(), "Extras");
+    assert_eq!(label.caption.unwrap().to_str().unwrap(), "3 items · Unwatched",
+        "the folder's trailing fact is how many of its files are unwatched");
+    let finished = PmsMovie { unplayed_count: 0, ..folder };
+    assert!(super::parts::grid_label(&finished).caption.is_none(),
+        "a folder with nothing unwatched makes no claim");
+}
+
 #[test]
 fn a_focused_grid_caption_stays_inside_the_rail_reserved_band() {
     let p = Painter::root();
     let card = |col: usize| {
         Rect::new(
             MARGIN_X + col as f32 * (CARD_W + layout::GRID_GAP),
-            CONTENT_TOP + Layout::new(false, &[], 40, true).grid_top(),
+            CONTENT_TOP + Layout::new(&[], 40, true).grid_top(),
             CARD_W,
             CARD_H,
         )
     };
 
-    let style = Layout::new(false, &[], 40, true).style();
+    let style = Layout::new(&[], 40, true).style();
     let (x, w) = card_row::label_band(p, card(COLS - 1), &style);
     assert!(
         x + w <= GRID_RIGHT + 0.01,
@@ -81,13 +102,80 @@ fn episode_grid_art_and_focus_labels_use_the_landscape_card_contract() {
         panic!("episodes must use their own still, not the show poster");
     };
     assert_eq!(crate::ui::widgets::still_key(&art), "/episode/still");
-    let layout = Layout::new(false, &[], 40, true).with_episodes(true);
+    let layout = Layout::new(&[], 40, true).with_episodes(true);
     let rect = Rect::new(layout.cell_x(layout.cols() - 1), layout.row_y(0, 0.0),
         layout.card_w(), layout.card_h());
     let (x, width) = card_row::label_band(Painter::root(), rect, &layout.style());
     assert!(x + width <= GRID_RIGHT + 0.01, "episode focus label must keep the rail clear");
     let season = PmsMovie { kind: 2, ..item };
     assert!(matches!(super::parts::grid_art(&season), crate::ui::widgets::Art::Poster(Some(_))));
+}
+
+/// **A cell with no artwork wears its NAME, unfocused** — owner report (spec S3): "para ver el
+/// titulo me tengo que poner encima". It drew a loading skeleton and nothing else until it took
+/// focus, so a grid of poster-less items was a wall of grey rectangles.
+///
+/// Graded through the grid's own draw decision (`parts::draw_without_art`), which is the one the
+/// unfocused loop calls — not through a copy of it.
+#[test]
+fn a_cell_without_artwork_wears_its_name_without_focus() {
+    let style = Layout::new(&[], 40, true).style();
+    let rect = Rect::new(MARGIN_X, CONTENT_TOP, style.w, style.h);
+    let artless = PmsMovie { kind: 0, title: "Documentaries".into(), ..Default::default() };
+    let runs = crate::ui::draw_census::capture_runs(|| {
+        assert!(super::parts::draw_without_art(Painter::recording(), &artless, rect, 1.0, &style),
+            "a cell with no thumb and no still is the artless case");
+    });
+    let drawn: Vec<&str> = runs.iter().map(|run| run.text.as_str()).collect();
+    assert!(drawn.iter().any(|text| text.starts_with("Documentaries")),
+        "an artless cell must name itself unfocused, drew {drawn:?}");
+}
+
+/// …and a cell that HAS art draws nothing through that path: the rule is the absence of artwork,
+/// not a caption for every card in the grid.
+#[test]
+fn a_cell_with_a_poster_draws_no_name_over_its_art() {
+    let style = Layout::new(&[], 40, true).style();
+    let rect = Rect::new(MARGIN_X, CONTENT_TOP, style.w, style.h);
+    for item in [
+        PmsMovie { kind: 0, title: "Covered".into(),
+            thumb: "/library/metadata/9/thumb/1".into(), ..Default::default() },
+        // An episode's art is its still; a `thumb` is only its show's poster.
+        PmsMovie { kind: 3, title: "Pilot".into(), thumb: "/show/poster".into(),
+            still: "/episode/still".into(), ..Default::default() },
+    ] {
+        let runs = crate::ui::draw_census::capture_runs(|| {
+            assert!(!super::parts::draw_without_art(Painter::recording(), &item, rect, 1.0, &style),
+                "{} has art and takes the ordinary card", item.title);
+        });
+        assert!(runs.is_empty(), "a tile with art draws no name, drew {:?}",
+            runs.iter().map(|run| run.text.as_str()).collect::<Vec<_>>());
+    }
+}
+
+/// …and an artless FOLDER wears its unwatched count on the tile too (spec C2): the unfocused
+/// band fits no caption, so without this the indicator would only exist under focus.
+#[test]
+fn an_artless_folder_wears_its_unwatched_count_without_focus() {
+    let style = Layout::new(&[], 40, true).style();
+    let rect = Rect::new(MARGIN_X, CONTENT_TOP, style.w, style.h);
+    let folder = PmsMovie { kind: crate::catalog_fetch::jf_row::KIND_FOLDER,
+        title: "Extras".into(), child_count: 9, unplayed_count: 3, ..Default::default() };
+    let runs = crate::ui::draw_census::capture_runs(|| {
+        assert!(super::parts::draw_without_art(Painter::recording(), &folder, rect, 1.0, &style));
+    });
+    let drawn: Vec<&str> = runs.iter().map(|run| run.text.as_str()).collect();
+    assert!(drawn.iter().any(|text| text.starts_with("Extras")),
+        "the folder names itself, drew {drawn:?}");
+    assert!(drawn.iter().any(|text| text.contains("3")),
+        "the folder wears its unwatched count unfocused, drew {drawn:?}");
+    let done = PmsMovie { unplayed_count: 0, ..folder };
+    let runs = crate::ui::draw_census::capture_runs(|| {
+        assert!(super::parts::draw_without_art(Painter::recording(), &done, rect, 1.0, &style));
+    });
+    let drawn: Vec<&str> = runs.iter().map(|run| run.text.as_str()).collect();
+    assert!(!drawn.iter().any(|text| text.contains("Unwatched")),
+        "a folder with nothing unwatched claims nothing, drew {drawn:?}");
 }
 
 #[test]
@@ -100,28 +188,12 @@ fn owned_library_overscan_probe_covers_every_legacy_edge() {
         RAIL_TRACK_W,
         rail.2 + 2.0 * RAIL_CAP_PAD,
     );
-    let bare = Layout::new(false, &[], 40, true);
-    let head = Layout::new(true, &[crate::ui::consts::ROW_PITCH], 40, true);
+    let bare = Layout::new(&[], 40, true);
+    let head = Layout::new(&[crate::ui::consts::ROW_PITCH], 40, true);
     let screen = crate::screens::library::LibraryScreen::new(
         EntryId(1),
         InstanceId(1),
         SecKind::Movie,
-    );
-    // A singleton library draws no selector at all since issue #100/#165 (`LibraryScreen::sync`
-    // clears `self.libraries` outright below two candidates), so there is no more solo "chip" rect
-    // to probe here — the document head's real geometry, for any drawn row, is the shared pill
-    // strip. Two favourites is the smallest row that ever reaches the screen.
-    let pill_lays = crate::ui::widgets::strip_layout_measured(
-        ["Cinema".to_string(), "Cinema 2".to_string()].into_iter(),
-        MARGIN_X + crate::ui::widgets::STRIP_PAD,
-        crate::ui::theme::size::BODY,
-        crate::ui::widgets::STRIP_GAP_WIDE,
-        &measure,
-    );
-    let pill_rect = crate::ui::widgets::strip_pill_rect(
-        &pill_lays[0],
-        CONTENT_TOP,
-        crate::ui::widgets::StatusOverlay::CTRL_H,
     );
     let control_width = crate::ui::value_chip::ValueChip::width(
         &measure,
@@ -141,10 +213,6 @@ fn owned_library_overscan_probe_covers_every_legacy_edge() {
         (
             "library grid, last column",
             Rect::new(bare.cell_x(COLS - 1), bare.row_y(0, 0.0), CARD_W, CARD_H),
-        ),
-        (
-            "library pill strip (document head)",
-            pill_rect,
         ),
         (
             "library shelf heading (first)",
@@ -186,7 +254,10 @@ fn owned_library_overscan_probe_covers_every_legacy_edge() {
         ),
         ("library failure read-out band", screen.status_frame()),
     ];
-    assert_eq!(rects.len(), 9, "the complete legacy Library probe must contribute nine bounds");
+    // Eight, not nine: the library pill row the old probe also measured stood in the band this
+    // document no longer has (spec `bibliotecas-carpetas-pills` ronda 3 A), and the first shelf
+    // heading below is now the document head's own top edge.
+    assert_eq!(rects.len(), 8, "the complete legacy Library probe must contribute eight bounds");
     for (name, rect) in rects {
         assert!(
             consts::inside_safe(rect),
@@ -224,7 +295,7 @@ fn a_focused_poster_tile_always_fills_the_caption_rung_it_reserves() {
     fn home_and_library_leave_the_same_air_under_a_focused_label() {
         use crate::ui::consts::{CARD_DY, ROW_PITCH, TITLE_DY, UNDER_LABEL_AIR};
         let home_air = ROW_PITCH - TITLE_DY - CARD_DY - CARD_H - card_row::UNDER_LABEL_H;
-        let focused = Layout::new(false, &[], 2, true).with_grid_focus(Some(0));
+        let focused = Layout::new(&[], 2, true).with_grid_focus(Some(0));
         let library_air = focused.row_y(1, 0.0) - focused.row_y(0, 0.0)
             - CARD_H - card_row::UNDER_LABEL_H;
         assert_eq!(home_air, UNDER_LABEL_AIR);
@@ -339,17 +410,14 @@ fn a_focused_poster_tile_always_fills_the_caption_rung_it_reserves() {
 
         // …and the document sums the ACTUAL pitches, so a mixed page puts the grid where the
         // shelves above it really end
-        let mixed = Layout::new(true, &[landscape, poster, landscape], 40, true);
-        assert_eq!(mixed.shelf_origin(0), mixed.library_h());
-        assert_eq!(mixed.shelf_origin(1), mixed.library_h() + landscape);
-        assert_eq!(mixed.shelf_origin(2), mixed.library_h() + landscape + poster);
-        assert_eq!(
-            mixed.grid_block_top(),
-            mixed.library_h() + 2.0 * landscape + poster
-        );
+        let mixed = Layout::new(&[landscape, poster, landscape], 40, true);
+        assert_eq!(mixed.shelf_origin(0), 0.0, "the first shelf heads the document");
+        assert_eq!(mixed.shelf_origin(1), landscape);
+        assert_eq!(mixed.shelf_origin(2), landscape + poster);
+        assert_eq!(mixed.grid_block_top(), 2.0 * landscape + poster);
         // the uniform case is unchanged, which is what every other geometry test asserts
-        let uniform = Layout::new(true, &[poster; 3], 40, true);
-        assert_eq!(uniform.grid_block_top(), uniform.library_h() + 3.0 * poster);
+        let uniform = Layout::new(&[poster; 3], 40, true);
+        assert_eq!(uniform.grid_block_top(), 3.0 * poster);
     }
 
 /// The artwork FALLBACK CHAIN: the episode's own still, then the show's POSTER, and its

@@ -20,7 +20,8 @@ pub(crate) use crate::browse::{
 pub(crate) use crate::browse::section_hubs::{HubsId, HubsSnapshot, HubsView, Publication};
 #[allow(unused_imports)] // Shared owner vocabulary; some members are feature/test specific.
 pub(crate) use crate::browse::view::{
-    DirectorySnapshot, DirectoryView, ListingId, ListingSnapshot, ListingView, SectionView,
+    DirectorySnapshot, DirectoryView, ListingId, ListingSnapshot, ListingView, SectionView, StripDoor,
+    StripDoors, StripTab, TabLibrary,
 };
 
 /// Owner-aware first-run gate shared by boot and login. The retained directory is the granted
@@ -425,6 +426,17 @@ pub(crate) enum QueryEdit {
     Unwatched(bool),
     Genre(Option<String>),
     LibraryType(LibraryType),
+    /// **Drill into (or out of) a folder** — spec `bibliotecas-carpetas-pills` S2/S4.
+    ///
+    /// The path, from the library's own level down to the folder now listed, as the `ratingKey` of
+    /// each row that was opened (`[]` is the library's own listing). A path rather than one id
+    /// because BACK must know which level is one above; a `ratingKey` because that is the only id a
+    /// grid ROW carries, and `jf::api`'s `listing_parent` is the one place it is turned back into
+    /// the server's GUID.
+    ///
+    /// It is a query and not a section: the library keeps its table entry, its pins and its cursor
+    /// memory, so leaving the last folder is the same transfer as entering the first.
+    Folder(Vec<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -483,9 +495,18 @@ mod contract_tests {
         let publication = stores.capture_browse(&mut directory);
         let view = publication.directory.view();
         assert_eq!(view.section_count(), 4);
-        assert_eq!(view.tab_count(), 2);
+        // **One pill per favourite LIBRARY** (spec `bibliotecas-carpetas-pills` S1/S5): the two
+        // sources contribute two pinned libraries, so the strip carries two library doors
+        // between Home and Search — not one per wire type.
+        let doors: Vec<_> = view.strip().doors().iter()
+            .map(|door| (door.offset, door.tab.clone())).collect();
+        assert_eq!(doors.len(), 4, "Home, the two libraries, Search");
+        assert_eq!(doors[0].0, 0);
+        assert!(matches!(doors[1].1, StripTab::Library(_)));
+        assert!(matches!(doors[2].1, StripTab::Library(_)));
+        assert_eq!(doors[3], (3, StripTab::Search));
+        assert_eq!(view.strip().chip(), 4);
         assert_eq!(view.tab_kind(0), Some(crate::browse::SecKind::Movie));
-        assert_eq!(view.tab_of_kind(crate::browse::SecKind::Show), Some(1));
         assert_eq!(view.pinned_count(), 2);
         assert_eq!(view.favorite_sections().len(), 4);
         assert_eq!(publication.listing.view().total(), 3);

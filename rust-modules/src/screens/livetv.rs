@@ -372,7 +372,7 @@ impl LiveTvScreen {
 
     /// Programme time `ms` on the TV's clock.
     fn clock(&self, ms: i64) -> String {
-        crate::ui::fmt::time_of_day(self.read_unix_s + ms.div_euclid(1000), self.offset_s)
+        crate::ui::fmt::time_of_day_at(self.read_unix_s + ms.div_euclid(1000), self.offset_s)
     }
 
     fn slot(&self, p: &Programme) -> u32 {

@@ -266,6 +266,11 @@ pub(crate) enum PlayerReq {
     /// `super::bridge::open_player_overlay` straight from the loop's key ladder; `PlayerScreen`
     /// may not name that function itself (§2.2), so it asks instead.
     OpenOverlay(crate::screens::player::overlay::OverlayKind),
+    /// **RED turns the Stats for nerds read-out on or off** — the same bit the `…` popover's own
+    /// `ToggleStats` row flips (`app::playback::apply_more_action`), reached from the bare
+    /// transport without opening a panel over the picture. It is a request because the state is
+    /// `app::diagnostics`'s static and `screens/` may not name `app` (§2.2, the `[screens]` layer).
+    ToggleStats,
     /// **OK landed on the transport's own control row** — whichever disc, the Skip pill or the Up
     /// Next tile currently occupies it (restructure phase 12, the old `key_ok`'s `focus == 1`
     /// arm). Arms the same tvOS press dip [`ArmInfoPress`](PlayerReq::ArmInfoPress) does; the
@@ -296,6 +301,14 @@ pub(crate) enum SearchReq {
     /// against the retained selection before the route is built from it.
     Collection { sid: crate::catalog::ServerId, rk: String, tag: i64 },
     Tab(HomeTab),
+    /// **OK on a LIBRARY pill** (spec `bibliotecas-carpetas-pills`, S1/S5): the strip publishes one
+    /// pill per favourite library ([`crate::stores::browse::DirectoryView::tab_libraries`]), so a
+    /// press names that library — its server and section key — rather than a content type.
+    ///
+    /// The product answer is that Search ENTERS the library (`bridge::nav_library`), it is not
+    /// ignored: leaving Search is what the press says, and the strip is the same control on all
+    /// three bar-wearing pages.
+    Library { sid: crate::catalog::ServerId, key: i64 },
     Account,
 }
 
@@ -309,9 +322,20 @@ pub(crate) enum HomeReq {
     FoldToHero,
     Account,
     Tab(HomeTab),
+    /// **OK on a LIBRARY pill** — [`SearchReq::Library`]'s twin, and for the same reason. Home is
+    /// where the owner reads the bar, so this is the press that went nowhere before: a second
+    /// movie-shaped library (Documentaries, Home Videos, a mixed view) had no pill of its own.
+    Library { sid: crate::catalog::ServerId, key: i64 },
 }
 
-/// Stable top-strip destinations; availability changes presentation, never identity.
+/// Stable top-strip destinations a NAVIGATION can name; availability changes presentation, never
+/// identity.
+///
+/// **It is no longer the strip's vocabulary** (spec `bibliotecas-carpetas-pills`, S1/S5): a pill is
+/// a LIBRARY, carried by [`HomeReq::Library`]/[`LibraryReq::Library`]/[`SearchReq::Library`]. What
+/// remains here are the two fixed doors plus the two TYPE doors the dev harness, `nav_tab`'s
+/// existing callers and `HomeCmd::FocusStrip`'s recorded command JSON still speak
+/// (`screens::home` seats `Movies`/`Shows` on the pill of the library that type opens).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum HomeTab {
     Home,
@@ -376,11 +400,36 @@ pub(crate) enum LibraryReq {
     ItemMenu { sid: crate::catalog::ServerId, rk: String, from_deck: bool },
     Account,
     Tab(HomeTab),
-    BackToHome { kind: crate::stores::browse::SecKind },
+    /// **OK on a LIBRARY pill** — [`SearchReq::Library`]'s twin. On the Library page itself this is
+    /// the same teleport the *Library · name ⌄* row performs (a section transition, carrying the
+    /// page's cursor memory), one press away from whatever library is on screen.
+    Library { sid: crate::catalog::ServerId, key: i64 },
+    BackToHome,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LibraryMenuKind { Sort, Filter, Genre, Sources, Type }
+pub(crate) enum LibraryMenuKind {
+    Sort,
+    Filter,
+    Genre,
+    /// **No route in the app constructs this menu any more** — spec `bibliotecas-carpetas-pills`
+    /// C1, "quitar el submenu de fuentes donde aparezca, ya tenemos el menu superior con todas las
+    /// librerias": the strip above every page names each library, so nothing opens a second list
+    /// of the same libraries, and `screens::library`'s pill row no longer grows the `+N` overflow
+    /// control that did.
+    ///
+    /// The VARIANT stays, and not out of politeness: the canonical argument hash encodes it, and
+    /// `screens::library::menu`'s `Sources` arm is total over the kind and still owns the one
+    /// control that is not a library list — re-checking the shares' reachability. That control is
+    /// now itself unreachable from the UI, and stays anyway: `BrowseCmd::RecheckShares` has no
+    /// other invoker (`browse::BrowseState::recheck_shares` clears every source's retry cooldown),
+    /// so removing its only route is a data-layer decision this change does not own.
+    /// `#[allow(dead_code)]` is scoped to the variant and covers exactly the one thing that is
+    /// gone: a production CONSTRUCTOR. Only `menu_contract_tests` still builds one.
+    #[allow(dead_code)]
+    Sources,
+    Type,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LibraryMenuArg {
@@ -504,9 +553,13 @@ impl nj_machine::machine::LogicalState for ItemMenuArg {
 }
 
 /// Addressed simulator/harness intentions. They are resolved by the mounted instance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LibraryCmd {
     Enter(crate::stores::browse::SecKind),
+    /// **Enter ONE library by identity** (spec `bibliotecas-carpetas-pills`, S1/S5): the strip's
+    /// library pill press. [`Enter`](Self::Enter) names a TYPE and lets the table's tiebreak choose
+    /// the library; a pill already names the one the reader pressed, so nothing may re-choose it.
+    EnterLibrary(LibrarySectionIdentity),
     /// Seat focus on one grid card (tests, and the screenshot pipeline's `nativejelly-libgrid`).
     FocusGrid { row: usize, col: usize },
     /// Seat focus on one card of a hub shelf above the grid, `shelf` counted from the top (the
@@ -535,7 +588,6 @@ pub(crate) struct LibrarySectionIdentity {
 /// instance registry as tombstones so `KeyRegion` never guesses ownership from live membership.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum LibraryIdentity {
-    Library(LibrarySectionIdentity),
     Shelf {
         section: LibrarySectionIdentity,
         hub: String,
@@ -921,7 +973,6 @@ fn write_library_section(section: &LibrarySectionIdentity, c: &mut nj_machine::m
 
 fn write_library_identity(identity: &LibraryIdentity, c: &mut nj_machine::machine::Canon) {
     match identity {
-        LibraryIdentity::Library(section) => { c.u32(0); write_library_section(section, c); }
         LibraryIdentity::Shelf { section, hub, sid, rk } => {
             c.u32(1); write_library_section(section, c); c.str(hub).u32(u32::from(sid.raw())).str(rk);
         }
@@ -1158,6 +1209,17 @@ pub(crate) trait MetadataLike: AppLike + Sized {
 /// snapshot and is therefore valid for the complete step/draw query without per-frame cloning.
 pub(crate) trait HomeLike: AppLike<Memory = PageMemory> + Sized {
     fn hubs<'a>(cx: &Cx<'a, Self>) -> crate::catalog_fetch::HubsView<'a>;
+    /// **The shared bar's doors for this frame** (spec `bibliotecas-carpetas-pills`, S1/S5) — the
+    /// strip's own projection, `Home`, one per favourite LIBRARY, `Search`, plus the chip's offset.
+    ///
+    /// Home publishes hubs and nothing else, so it cannot derive a pill's LIBRARY from its own
+    /// view; the one host that holds the retained Browse directory answers, and the answer is what
+    /// the press decoder and the `HomeCmd::FocusStrip` seat both read. The default is empty, and
+    /// that is honest rather than convenient: a host with no directory has no library pills, so
+    /// the only doors it could name are the fixed ones.
+    fn strip(_cx: &Cx<'_, Self>) -> crate::stores::browse::StripDoors {
+        crate::stores::browse::StripDoors::default()
+    }
 }
 
 /// A host that publishes this frame's playback session (spec §2.3). The player's owned screens
@@ -1170,6 +1232,11 @@ pub(crate) trait PlayerLike: AppLike<Memory = PageMemory> + Sized {
 
 pub(crate) trait SearchLike: AppLike<Memory = PageMemory> + Sized {
     fn search<'a>(cx: &Cx<'a, Self>) -> crate::search::view::SearchView<'a>;
+    /// [`HomeLike::strip`]'s twin, for the same reason: Search publishes hits, not libraries, so
+    /// the strip's own projection is the host's to answer.
+    fn strip(_cx: &Cx<'_, Self>) -> crate::stores::browse::StripDoors {
+        crate::stores::browse::StripDoors::default()
+    }
 }
 
 /// A host that publishes all three retained Library views captured at the frame split.
@@ -1219,6 +1286,18 @@ pub(crate) enum AppMsg {
     Home(HomeCmd),
     Library(LibraryCmd),
     LibraryEdit { target: crate::stores::browse::SectionAddress, edit: crate::stores::browse::QueryEdit },
+    /// **A section choice made INSIDE a mounted Library page.** No production route constructs it
+    /// any more: the press that used to (the page's own row of library pills) went with that row
+    /// (spec `bibliotecas-carpetas-pills` ronda 3 A, L7 — "ya tenemos el menu superior con todas
+    /// las librerias"), and the strip above every page selects through
+    /// [`LibraryReq::Library`](crate::screens::registry::LibraryReq::Library), which mounts a page
+    /// already at the pressed library rather than fading a mounted one.
+    ///
+    /// The arm STAYS, and not out of politeness: it is the page's one implementation of "this
+    /// section, please" — save the cursor, book the transaction, reload the page fade — and the
+    /// Library's own tests drive every section transition through it. `#[allow(dead_code)]` is
+    /// scoped to the variant and covers exactly what is gone: a production CONSTRUCTOR.
+    #[allow(dead_code)]
     LibrarySelect(crate::stores::browse::SectionAddress),
     DetailRestore {
         spot: crate::metadata::Spot,
@@ -1879,6 +1958,14 @@ pub(crate) struct AppMounter {
     /// it is now the absence of a write.
     pub(crate) player_origin: Option<crate::screens::player::Origin>,
     pub(crate) library_kind: Option<crate::stores::browse::SecKind>,
+    /// **The library the NEXT Library mount starts at**, when the press named one — a strip pill
+    /// (spec `bibliotecas-carpetas-pills`, S1/S5). `library_kind` alone cannot say it: a type can
+    /// have two libraries, and the table's tiebreak is not the pill the reader pressed.
+    ///
+    /// It is spent by the mount rather than by `LibraryCmd::EnterLibrary` alone because the mount
+    /// is where the page's `wanted_kind` would otherwise auto-commit to the TYPE's preferred
+    /// section first — a visible jump to one library and then to the pressed one.
+    pub(crate) library_section: Option<LibrarySectionIdentity>,
     /// How long the NEXT player instance pins its transport for, in ms — `HUD_LINGER_MS` for an
     /// ordinary start and `HUD_HEADLESS_MS` for a capture run. It is a seed rather than a constant
     /// because `start_playback` is what knows which, and because the deadline must be stamped from
@@ -2007,10 +2094,24 @@ where
                 Box::new(page)
             }
             AppArg::Library => {
-                let kind = self.library_kind.or_else(|| H::directory(cx).current().map(|i| H::directory(cx).sections()[i].kind))
+                let directory = H::directory(cx);
+                // **A pressed LIBRARY pill is the mount's own seed** (spec S1/S5), resolved here so
+                // the page starts at that section instead of at the TIED type's preferred one.
+                let seeded = self.library_section.take().and_then(|identity| {
+                    directory.sections().iter().position(|section|
+                        section.sid == Some(identity.sid) && section.key == identity.key)
+                        .map(|index| (index, directory.sections()[index].kind, identity))
+                });
+                let kind = seeded.as_ref().map(|(_, kind, _)| *kind)
+                    .or(self.library_kind.or_else(|| directory.current().map(|i| directory.sections()[i].kind)))
                     .unwrap_or(crate::stores::browse::SecKind::Movie);
                 let mut page = crate::screens::library::LibraryScreen::new(entry, id, kind);
                 if let PageMemory::Library(memory) = &ret.memory { page.restore(memory); }
+                if let Some((index, kind, identity)) = seeded {
+                    if let Some(epoch) = directory.epoch() {
+                        page.start_at(epoch, index, identity, kind);
+                    }
+                }
                 Box::new(page)
             }
             AppArg::Search => {
@@ -2188,8 +2289,6 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
     crate::screens::library::SHAPE[3],
     crate::screens::library::SHAPE[4],
     crate::screens::library::SHAPE[5],
-    crate::screens::library::SHAPE[6],
-    crate::screens::library::SHAPE[7],
     crate::screens::library::menu::SHAPE[0],
     crate::screens::library::menu::SHAPE[1],
     crate::screens::account_menu::SHAPE,
@@ -2334,24 +2433,23 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // Previous pin: 0x25225533d7b73f9f. Synthetic anchors are rerecorded.
 // Rapid taps also record their latest deferred jump while a previous seek lands.
 // Previous pin: 0xc64a75618ef316c8. Synthetic anchors are rerecorded.
-// The playlist tab, picker and grid add their route and recorded screen state.
-// Previous pin: 0x682dd283a9d69632.
-// The subtitle picker records the playing file, language selection and download progress.
-// Previous pin: 0xd0e602baf8cbbcc8.
-// The Live TV tab: `screens::livetv::SHAPE` joins the inventory and `AppArg` gains `LiveTv`.
-// Previous pin: 0x2be7d8d418ed2778.
-// The Live TV tab becomes a timeline guide: each channel records its programmes, the guide's read
-// moment and the TV's UTC offset, and the window's pan.
-// Previous pin: 0x8b4a7f39e3e54d31.
-// The Live TV tab opens on a channel list beside the timeline guide: it records which view shows,
-// and the list's scroll.
-// Previous pin: 0xb9871b1eb6c8da41.
-// The player and the Live TV tab record a channel number being typed; the player also the
-// previous channel, and the tab the channel the number reached.
-// Previous pin: 0x6c023cc81806fc82.
-// The Live TV tab records each channel's favourite mark and whether it shows only favourites.
-// Previous pin: 0x39e01c6cdad27075.
-const SCREEN_SHAPES_PIN: u64 = 0x36ae7fbdafba5dfd;
+// **Folder drill-in** (previous pin: 0x682d_d283_a9d6_9632): the Library's grid transaction can
+// now name a FOLDER PATH (`PendingTransactions`' action gains `Folder{path:[str]}`), because a
+// library that holds more than one kind of leaf lists its directory — spec
+// `bibliotecas-carpetas-pills` S2/S4. A pending drill-in is logical state the old census could not
+// describe, so every replay fixture recorded under the previous pin must be re-recorded
+// (`tools/nativejelly-rec rerecord`) before a Library transcript is trusted again.
+// PENDING(v0.13.0 integration): this pin is the FORK's. The merged tree carries both shape
+// families (folder drill-in and the removed in-page library row, plus upstream's Live TV,
+// Playlists and subtitle-picker state), so no recorded value can be right yet: every replay
+// fixture must be re-recorded with `tools/nativejelly-rec rerecord` before a transcript is
+// trusted.
+// **In-page library pill row removed** (previous pin: 0xc551_0a22_3c04_ee0f): `LibraryScreen` and
+// `LibraryLayout` lose the library selector — its group, its `libraries` census, its pill-strip
+// paint state and the document band they reserved — because the strip above every page already
+// names each library as its own pill (spec `bibliotecas-carpetas-pills`, ronda 3 A). The recorded
+// fingerprint moves for that reason alone; rerecord replay fixtures as for any other bump.
+const SCREEN_SHAPES_PIN: u64 = 0x78e0_5431_ef08_7e29;
 
 #[cfg(test)]
 mod arg_tests {

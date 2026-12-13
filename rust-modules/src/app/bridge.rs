@@ -173,6 +173,9 @@ impl Host for AppHost {
 
 impl HomeLike for AppHost {
     fn hubs<'a>(cx: &Cx<'a, Self>) -> crate::catalog_fetch::HubsView<'a> { cx.views.hubs }
+    /// The strip's own projection (spec `bibliotecas-carpetas-pills`, S1/S5): Home publishes hubs,
+    /// so the LIBRARY a pill names is the retained directory's to answer.
+    fn strip(cx: &Cx<'_, Self>) -> crate::stores::browse::StripDoors { cx.views.directory.strip() }
 }
 
 impl crate::screens::registry::CollectionLike for AppHost {
@@ -222,6 +225,7 @@ impl crate::screens::registry::PlayerLike for AppHost {
 
 impl crate::screens::registry::SearchLike for AppHost {
     fn search<'a>(cx: &Cx<'a, Self>) -> crate::search::view::SearchView<'a> { cx.views.search }
+    fn strip(cx: &Cx<'_, Self>) -> crate::stores::browse::StripDoors { cx.views.directory.strip() }
 }
 
 impl crate::screens::registry::LibraryLike for AppHost {
@@ -305,8 +309,10 @@ pub(crate) struct Bridge {
     session_ready: Option<(u64, crate::auth::owner::ProfileScope, crate::catalog::session::ServerRef, String, crate::auth::owner::ReadyInstall)>,
     /// A Jellyfin sign-in the login screen just adopted (`app::jf_login::adopt`), waiting for the
     /// same landing a Session handoff takes. It never passes through the Session owner, which
-    /// speaks plex.tv only.
-    jf_ready: Option<crate::auth::ReadyCreds>,
+    /// speaks plex.tv only. The `String` beside it is the identity that sign-in learned from the
+    /// SERVER itself (`machineIdentifier`/`ServerId`), which the install registers the primary
+    /// under: every per-library answer is keyed on it (`catalog::pins`).
+    jf_ready: Option<(crate::auth::ReadyCreds, String)>,
     consent_adapter: super::adapters::consent::ConsentAdapter,
     stores: crate::stores::Stores,
     mounter: AppMounter,
@@ -605,8 +611,8 @@ impl Bridge {
             token, install, tier: server.tier, pin: server.resolve_pin() })
     }
 
-    pub(crate) fn hand_off_jf(&mut self, creds: crate::auth::ReadyCreds) {
-        self.jf_ready = Some(creds);
+    pub(crate) fn hand_off_jf(&mut self, creds: crate::auth::ReadyCreds, machine_id: String) {
+        self.jf_ready = Some((creds, machine_id));
     }
 
     pub(crate) fn take_content_reqs(&mut self) -> Vec<(MachineId, ContentReq, ReturnState<u32, PageMemory>)> {
@@ -655,6 +661,13 @@ impl Bridge {
             HomeTab::LiveTv => self.chrome.live_server().is_some(),
             _ => true,
         }
+    }
+
+    /// Whether a library pill's press still names a destination — the same question for the
+    /// identity-valued doors (spec `bibliotecas-carpetas-pills`, S1/S5), asked before any
+    /// transition is queued out of a map the favourites switch may have changed since.
+    pub(crate) fn library_tab_available(&self, library: crate::stores::browse::TabLibrary) -> bool {
+        self.directory.view().tab_has_library(library)
     }
 
     pub(crate) fn library_selection(&self, d: &Dispatcher<AppHost>, entry: EntryId, focus: Option<FocusKey<u32>>)
@@ -729,8 +742,37 @@ impl Bridge {
 
     pub(crate) fn enter_library(&mut self, kind: crate::browse::SecKind) {
         self.mounter.library_kind = Some(kind);
+        self.mounter.library_section = None;
         self.library_commands.clear();
         self.library_commands.push_back(crate::screens::registry::LibraryCmd::Enter(kind));
+    }
+
+    /// **Enter ONE library** — the strip's library pill (spec `bibliotecas-carpetas-pills`, S1/S5).
+    ///
+    /// The two halves answer different moments, and `on_page` picks which one is armed:
+    ///
+    /// - a press that lands on the Library ALREADY on top is a **teleport** inside that page, so the
+    ///   queued `LibraryCmd::EnterLibrary` runs it (a section fade, the outgoing cursor saved) —
+    /// - a press that leaves another page is spent by the **mount**, so the page starts on the pressed
+    ///   library instead of auto-committing to the TYPE's preferred one first (a visible jump to one
+    ///   library and then to the pressed one).
+    ///
+    /// Only one of them is armed: a seed left behind by the teleport's press would be spent by the
+    /// NEXT Library mount, which is not the press that asked for it.
+    pub(crate) fn enter_library_at(&mut self, library: crate::stores::browse::TabLibrary, on_page: bool) {
+        let directory = self.directory.view();
+        let kind = directory.sections().iter()
+            .find(|section| section.sid == Some(library.0) && section.key == library.1)
+            .map_or(crate::browse::SecKind::Movie, |section| section.kind);
+        let identity = crate::screens::registry::LibrarySectionIdentity { sid: library.0, key: library.1 };
+        self.mounter.library_kind = Some(kind);
+        self.library_commands.clear();
+        if on_page {
+            self.mounter.library_section = None;
+            self.library_commands.push_back(crate::screens::registry::LibraryCmd::EnterLibrary(identity));
+        } else {
+            self.mounter.library_section = Some(identity);
+        }
     }
 
     fn deliver_library_commands(&mut self, d: &mut Dispatcher<AppHost>) {
@@ -814,14 +856,10 @@ impl Bridge {
     fn capture_chrome(&mut self, d: &mut Dispatcher<AppHost>) {
         let route = d.top_arg().cloned().unwrap_or(AppArg::Home);
         let route = &route;
+        let search = *route == AppArg::Search;
         if Self::draws_chrome_for(route) {
-            let tab = match route {
-                AppArg::Search => HomeTab::Search,
-                AppArg::Playlists { .. } => HomeTab::Playlists,
-                AppArg::LiveTv { .. } => HomeTab::LiveTv,
-                _ => HomeTab::Home,
-            };
-            d.nav.tabs.strip_fallback = Some(tab.strip_elem());
+            // v0.13.0's Playlists and Live TV pages still wear the bar; the fork's strip publishes
+            // no pill for them, so the fallback below is the Home door.
             self.chrome.note_live_tv(self.hubs.view().has_identifier(crate::jf::LIVE_SHELF));
             if let Some(io) = &self.home_io {
                 refresh_chrome(&mut self.chrome, &self.measure, self.directory.view(),
@@ -829,9 +867,24 @@ impl Bridge {
             } else {
                 refresh_chrome(&mut self.chrome, &self.measure, self.directory.view(), None);
             }
+            // The strip's fixed fallback is the Search pill while Search is on top and the Home
+            // pill everywhere else: both are DOORS the projection always publishes, so the
+            // engine's reconcile has somewhere real to land when the wanted key went away.
+            d.nav.tabs.strip_fallback = Some(if search {
+                self.chrome.search_key()
+            } else {
+                crate::screens::home::STRIP_HOME_ELEM
+            });
             self.chrome_selection = if *route == AppArg::Library {
-                self.directory.view().current().map(|i| self.chrome.library_selection(self.directory.view().sections()[i].kind)).unwrap_or(0)
-            } else { self.chrome.position(tab).unwrap_or(0) as u32 };
+                // **The capsule follows the LIBRARY on screen** (spec S1/S5), by identity: a
+                // switched-off or renamed library leaves the row where it was instead of
+                // borrowing a neighbour's position.
+                self.directory.view().current()
+                    .and_then(|i| self.directory.view().sections().get(i).and_then(|section|
+                        Some((section.sid?, section.key))))
+                    .and_then(|library| self.chrome.library_selection(library))
+                    .unwrap_or(0)
+            } else if search { self.chrome.search_selection().unwrap_or(0) } else { 0 };
             let selected = self.navigation_presentation().view_tab.unwrap_or(self.chrome_selection) as i32;
             self.chrome.members(selected, Self::home_focus(d), self.strip.scroll_pos(), &mut d.nav.tabs.strip);
         } else {
@@ -1942,7 +1995,7 @@ fn frame_ingest(
     // settled test, the navblur prototype). One writer, immediately after the container's own
     // frame, from the container's own transition — see `ui::nav`'s module doc.
     let tab = d.nav.tabs.stack.pending_dest()
-        .and_then(|arg| pill_of_arg(arg, rig));
+        .and_then(|arg| pill_of_arg(arg, rig.directory.view()));
     crate::ui::nav::publish(d.nav.tabs.stack.page_alpha(), d.nav.tabs.stack.chrome_alpha(), tab);
     // **The heartbeat's `route=` word IS the top page's own name** (§15.2). It used to be
     // `route_word(app.route)` with this line asserting the two agreed every frame; there is one
@@ -2576,7 +2629,12 @@ pub(crate) fn nav_root_if_unsettled(d: &mut Dispatcher<AppHost>, arg: AppArg) {
 /// below read `d.top_arg()` themselves before deciding whether to call this at all — asserting
 /// "outside the phase this asks nothing" needs no help from the function it is testing.
 pub(crate) fn follow_auth_landing(pages: &mut Dispatcher<AppHost>, bridge: &mut Bridge) {
-    if let Some(c) = bridge.take_session_ready().or_else(|| bridge.jf_ready.take()) {
+    // A Session handoff has no primary identity to give (plex.tv answers its machine later); a
+    // Jellyfin one carries the id its server stated, and that is what the install registers the
+    // primary under so the pins record can name its libraries.
+    let handoff = bridge.take_session_ready().map(|c| (c, String::new()))
+        .or_else(|| bridge.jf_ready.take());
+    if let Some((c, machine_id)) = handoff {
         // A sign-out followed by a fresh sign-in can replace the session without restarting the
         // process. Re-read only at this one credentials handoff so the old account's in-memory
         // preference cannot leak into the new session.
@@ -2597,7 +2655,7 @@ pub(crate) fn follow_auth_landing(pages: &mut Dispatcher<AppHost>, bridge: &mut 
         crate::player::restore_subtitle_tone(saved.subtitle_tone());
         crate::player::restore_audio_enhancements(saved.audio_enhancements());
         let endpoints = super::boot::install_pms_owned(bridge, &c.origin,
-            &c.address, &c.token, c.tier, c.pin.as_ref(), &c.install);
+            &c.address, &c.token, c.tier, c.pin.as_ref(), &c.install, &machine_id);
         execute_endpoint_outcomes(pages, endpoints);
         // **A new user must never be able to walk BACK into the previous one's pages**, which is
         // the fourth store an identity change must not survive beside the `browse`/`pms`/`person`
@@ -2728,25 +2786,24 @@ pub(crate) fn nav_push_with_return(
 /// travels to. `None` for everything that is not a strip destination, which is most of the
 /// alphabet — the row shows no pending selection while a detail page is coming up.
 ///
-/// The Library's pill is its TYPE, and the argument carries none (which library the grid shows is
-/// the `browse` store's business): the answer is the section the store is pointing at, which
-/// `nav_tab`'s `LibraryCmd::Enter` has already aimed.
-fn pill_of_arg(arg: &AppArg, rig: &Bridge) -> Option<usize> {
-    let tab = match arg {
-        AppArg::Home => HomeTab::Home,
-        AppArg::Search => HomeTab::Search,
-        AppArg::Playlists { item: None, .. } => HomeTab::Playlists,
-        AppArg::LiveTv { .. } => HomeTab::LiveTv,
+/// The Library's pill is the LIBRARY the store is pointing at (spec `bibliotecas-carpetas-pills`,
+/// S1/S5): the argument carries no section because which library the grid shows is the `browse`
+/// store's business, and `nav_library`/`LibraryCmd::Enter` has already aimed it.
+fn pill_of_arg(arg: &AppArg, directory: crate::stores::browse::DirectoryView<'_>) -> Option<usize> {
+    use crate::app::chrome::{pill_of, Pill};
+    match arg {
+        AppArg::Home => pill_of(directory, Pill::Home),
+        AppArg::Search => pill_of(directory, Pill::Search),
         AppArg::Library => {
-            let directory = rig.directory.view();
-            HomeTab::library(directory.sections().get(directory.current()?)?.kind)
+            let section = directory.sections().get(directory.current()?)?;
+            pill_of(directory, Pill::Library((section.sid?, section.key)))
         }
         _ => return None,
-    };
-    rig.chrome.position(tab)
+    }
 }
 
-/// Select a destination on the shared top strip and supply any seed its mount consumes.
+/// **A press on the shared top strip** — the ONE door for its destinations, so the seed or command
+/// each one carries cannot be forgotten at one of the three screens that wear the bar.
 ///
 /// It is `app::nav`'s four `Nav` variants, minus the enum: what each arm did BESIDE the flip is a
 /// seed or a queued command that the destination's mount consumes, so it is set at the PRESS and
@@ -2764,9 +2821,14 @@ pub(crate) fn nav_tab(
             // Keep the pill the user was standing on under focus. An IDENTITY, not an index: a
             // pill can appear or disappear while the dip runs, and `HomeCmd::FocusStrip` is
             // delivered when Home MOUNTS, not now.
-            if let Some(tab) = focus_pill.filter(|tab| rig.chrome.position(*tab).is_some()) {
-                rig.home_command(HomeCmd::FocusStrip(tab));
-            }
+            //
+            // **A LIBRARY pill has no `HomeTab`** (spec S1/S5): `HomeCmd::FocusStrip` names a
+            // `HomeTab`, whose recorded command JSON is a fixed alphabet, so the seat is skipped
+            // and Home comes up on its hero. The alternative — seating the TYPE pill the pressed
+            // library folds into — would put the cursor on somebody else's library, which is the
+            // confusion this whole change removes.
+            let want = focus_pill.filter(|tab| matches!(tab, HomeTab::Home | HomeTab::Search));
+            if let Some(want) = want { rig.home_command(HomeCmd::FocusStrip(want)); }
             AppArg::Home
         }
         HomeTab::Movies => { rig.enter_library(crate::browse::SecKind::Movie); AppArg::Library }
@@ -2783,6 +2845,21 @@ pub(crate) fn nav_tab(
         }
     };
     nav_peer(d, arg, ret);
+}
+
+/// **A library pill's arm** — the strip's per-library destination (spec `bibliotecas-carpetas-pills`,
+/// S1/S5), from any of the three pages that wear the bar.
+///
+/// It is [`nav_tab`]'s shape with an identity instead of a type, and a peer for the same reason: a
+/// press that lands on the Library ALREADY on top is a teleport inside that page (the queued
+/// `LibraryCmd::EnterLibrary` and its section fade), never a remount that would throw away the
+/// viewport memory the teleport exists to restore.
+pub(crate) fn nav_library(d: &mut Dispatcher<AppHost>, rig: &mut Bridge,
+    library: crate::stores::browse::TabLibrary, ret: Option<ReturnState<u32, PageMemory>>) {
+    use crate::ui::screen::ScreenArg;
+    let on_page = d.nav.top_page().is_some_and(|page| page.arg.same_instance(&AppArg::Library));
+    rig.enter_library_at(library, on_page);
+    nav_peer(d, AppArg::Library, ret);
 }
 
 /// A peer of Home: select that pill unless it is already the page on top.

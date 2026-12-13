@@ -124,6 +124,25 @@ pub struct PmsMovie {
     /// A collection's member count (`childCount`) — its tile's caption, "12 items". 0 on every
     /// other kind, where the listing's count fields mean leaves rather than members.
     pub(crate) child_count: i64,
+    /// How many of a FOLDER's files are still unwatched (`UserData.UnplayedItemCount`, Jellyfin's
+    /// own count of the leaves inside a container) — the one fact a grid can state about a
+    /// directory it has not opened, and what its focus caption draws ("9 items · Unwatched").
+    ///
+    /// **0 on every other kind, [`child_count`](Self::child_count)'s twin.** A count of "leaves
+    /// still to watch" describes a CONTAINER; a film is one leaf and already says so in
+    /// `unwatched`/`watched`, and a collection has no watch state at all. A folder the server sent
+    /// no count for also reads 0, which is the honest answer: the indicator appears only on a
+    /// count the server actually sent.
+    ///
+    /// `default` + `skip_serializing_if`: committed detail-reply fixtures predate the field
+    /// (same rationale as `metadata.rs`' wire-compat fields), so an old reply without the key
+    /// still round-trips instead of tripping the replay gate's noncanonical refusal.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) unplayed_count: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 impl PmsMovie {
@@ -881,22 +900,35 @@ fn home_shelf(id: &str, key: &str, title: &str, library: &str, identifier_is_uni
 
 /// [`project`] for a Jellyfin source: its library shelves (`/Items/Latest` per view) and its
 /// Continue Watching deck (`/UserItems/Resume` + `/Shows/NextUp`), rows built straight from the
-/// `BaseItemDto`s. Same rules — listable types only, a row needs a title and a poster, an empty
-/// shelf is dropped, a heading names its library when two shelves share an identifier.
+/// `BaseItemDto`s. Same rules — listable types only on every shelf, a row needs a title and a
+/// poster, an empty shelf is dropped, a heading names its library when two shelves share an
+/// identifier. The deck alone admits one extra pair: a Home Videos / Music Videos item the viewer is
+/// genuinely midway through ([`jf_row::resumed_video`]).
 fn project_jf(
     shelves: &[crate::jf::JfShelf],
     cw: &[crate::jf::models::BaseItemDto],
     sid: ServerId,
 ) -> SourceBuild {
-    let keep = |it: &crate::jf::models::BaseItemDto, sec: i64| {
-        if !jf_row::listable(it) { return None; }
-        let m = jf_row::row(it, sid, sec);
-        // A channel's name is its card when its tuner gave it no logo.
+    // A row needs a title and a poster — except a channel, whose name is its card when its tuner
+    // gave it no logo.
+    fn drawn(m: PmsMovie) -> Option<PmsMovie> {
         (!m.title.is_empty() && (!m.thumb.is_empty() || m.kind == KIND_CHANNEL)).then_some(m)
+    }
+    let keep = |it: &crate::jf::models::BaseItemDto, sec: i64| -> Option<PmsMovie> {
+        if !jf_row::listable(it) { return None; }
+        drawn(jf_row::row(it, sid, sec))
+    };
+    // The deck draws one thing no shelf draws: an item of a Home Videos or Music Videos library that
+    // is midway through. `listable` is deliberately NOT widened for it — that filter also gates a
+    // library's own shelves, the Related row and collection pages, none of which asks for these
+    // types — so the widening lives here, where the request put it.
+    let keep_deck = |it: &crate::jf::models::BaseItemDto| -> Option<PmsMovie> {
+        if !jf_row::listable(it) && !jf_row::resumed_video(it) { return None; }
+        drawn(jf_row::row(it, sid, 0))
     };
     let mut out = SourceBuild::default();
     out.cw = cw.iter()
-        .filter_map(|it| keep(it, 0).map(|m| CwItem { last_viewed_at: jf_row::last_played(it), m }))
+        .filter_map(|it| keep_deck(it).map(|m| CwItem { last_viewed_at: jf_row::last_played(it), m }))
         .collect();
     for shelf in shelves {
         let items: Vec<PmsMovie> = shelf.items.iter().filter_map(|it| keep(it, shelf.section)).collect();

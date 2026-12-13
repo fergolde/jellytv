@@ -576,15 +576,17 @@ fn the_first_run_question_is_asked_once_per_profile() {
 /// asserting against whatever `home_pins` the developer happens to have recorded — green here
 /// and red on a clean checkout, the shape `[[make-check-hides-host-assumptions]]` describes.
 /// That hazard is older than this test and is not this landing's to fix; stating the intent is.
-/// **Issue #68, at the layer that can answer it.** Two TV libraries on one server sit behind
-/// ONE *TV Shows* pill — `tab_section` opens exactly one of them — so the head of the Library
-/// is the only place that can say the other exists. This is the fact it says it from.
+/// **Issue #68, at the layer that can answer it.** Two TV libraries on one server each have a pill
+/// of their own now (spec `bibliotecas-carpetas-pills`, S1/S5), but the *TV Shows TYPE door* —
+/// `LibraryCmd::Enter(SecKind::Show)`, the dev harness and BACK's own landing — still opens exactly
+/// one of them, so the head of the Library is the only place that can say the other exists. This is
+/// the fact it says it from.
 ///
 /// The three assertions are the three ways the head can be wrong: silence where there is a
 /// choice, a `1 of 1` where there is not, and a position that disagrees with the panel the
 /// same head opens.
 #[test]
-fn two_libraries_behind_one_pill_have_a_position_and_a_lone_one_has_none() {
+fn two_libraries_of_one_type_have_a_row_position_and_a_lone_one_has_none() {
     let _g = nj_base::testlock::serial();
     let _t = TempPins::new("kind-position");
     let mut browse = TestBrowse::default();
@@ -599,9 +601,9 @@ fn two_libraries_behind_one_pill_have_a_position_and_a_lone_one_has_none() {
     );
     assert_eq!(
         browse.tab_count(),
-        2,
-        "still two pills — the second TV library folds onto the one it shares a type with, \
-         which is the whole shape of the report"
+        3,
+        "three favourite libraries, three pills: the second TV library no longer folds onto \
+         the one it shares a type with"
     );
     assert_eq!(
         browse.kind_position(1),
@@ -717,17 +719,19 @@ fn a_position_is_scoped_to_the_type_of_the_library_it_is_asked_about() {
     );
 }
 /// **Issue #68's second half, reported by the person who hit it.** Two TV libraries on one
-/// server, the pill opening the one they did not want — so they did the obviously right thing
-/// and switched the other OFF in *Favorite libraries*. Nothing changed: "even if I disable my
-/// Anime library in the settings, only my Animes library is populated under TV Shows".
+/// server, the TYPE door opening the one they did not want — so they did the obviously right
+/// thing and switched the other OFF in *Favorite libraries*. Nothing changed: "even if I disable
+/// my Anime library in the settings, only my Animes library is populated under TV Shows".
 ///
 /// They were not wrong about the control. In the shipped build the favourite switch governed
-/// HOME alone and `tab_section` filtered on `s.kind` and nothing else, so a pill resolved to
+/// HOME alone and `section_of_kind` filtered on `s.kind` and nothing else, so the type resolved to
 /// the first library of its type whether or not the user had just told the app to stop showing
 /// it. That is worse than the missing switcher beside it: the one workaround the UI offered was
-/// correct, and the app ignored it.
+/// correct, and the app ignored it. The pill row itself is one pill per favourite LIBRARY now
+/// (spec `bibliotecas-carpetas-pills`, S1/S5), which is what makes this question a TYPE one: what
+/// a type door lands on is still this tiebreak.
 #[test]
-fn switching_a_librarys_favourite_off_repoints_its_tab_at_the_one_that_is_left() {
+fn switching_a_librarys_favourite_off_repoints_its_type_at_the_one_that_is_left() {
     let _g = nj_base::testlock::serial();
     let _t = TempPins::new("tab-follows-favourite");
     let mut browse = TestBrowse::default();
@@ -741,11 +745,11 @@ fn switching_a_librarys_favourite_off_repoints_its_tab_at_the_one_that_is_left()
             (2, "TV Shows".into(), SecKind::Show),
         ],
     );
-    let shows = browse.state.tab_of_kind(SecKind::Show).expect("the type has a pill");
+    let shows = browse.state.tab_of_kind(SecKind::Show).expect("the type has a door");
     assert_eq!(
         browse.state.tab_section(shows),
         Some(0),
-        "the pill opens the first of the two — which is the complaint, not the bug"
+        "the type door opens the first of the two — which is the complaint, not the bug"
     );
 
     // …and now the switch they actually reached for.
@@ -754,7 +758,7 @@ fn switching_a_librarys_favourite_off_repoints_its_tab_at_the_one_that_is_left()
     assert_eq!(
         browse.state.tab_section(shows),
         Some(1),
-        "with Animes switched off the TV Shows pill must open the library that is left"
+        "with Animes switched off the TV Shows door must open the library that is left"
     );
     assert!(
         browse.state.tab_has_favorite(SecKind::Show),
@@ -762,7 +766,7 @@ fn switching_a_librarys_favourite_off_repoints_its_tab_at_the_one_that_is_left()
     );
 }
 #[test]
-fn switching_off_a_types_last_favourite_takes_its_pill_and_renumbers_the_rest() {
+fn switching_a_library_off_takes_its_pill_and_renumbers_the_rest() {
     let _g = nj_base::testlock::serial();
     // The strip reads the favourite set, and the favourite set is resolved against the
     // RECORDED per-profile answer — so this test needs a session of its own, or it
@@ -777,7 +781,7 @@ fn switching_off_a_types_last_favourite_takes_its_pill_and_renumbers_the_rest() 
             (2, "TV Shows".into(), SecKind::Show),
         ],
     );
-    assert_eq!(browse.tab_count(), 2, "both types have a favourite to start with");
+    assert_eq!(browse.tab_count(), 2, "both libraries have a pill to start with");
     assert_eq!(browse.state.tab_of_kind(SecKind::Show), Some(1));
 
     // …and this profile has since switched its film library off.
@@ -786,13 +790,13 @@ fn switching_off_a_types_last_favourite_takes_its_pill_and_renumbers_the_rest() 
     assert_eq!(
         browse.tab_count(),
         1,
-        "the type with no favourite left draws no pill"
+        "the switched-off library draws no pill; the one that is left keeps its own"
     );
     assert_eq!(browse.tab_title(0), "TV Shows");
     assert_eq!(
         browse.state.tab_of_kind(SecKind::Movie),
         None,
-        "a switched-off type has no position at all — not position 0"
+        "a type with no favourite library left has no position at all — not position 0"
     );
     assert_eq!(
         browse.state.tab_of_kind(SecKind::Show),
@@ -805,12 +809,17 @@ fn switching_off_a_types_last_favourite_takes_its_pill_and_renumbers_the_rest() 
         "the surviving pill opens the surviving library"
     );
 }
-/// **A pill is a TYPE, never a person.** The strip names your own libraries; a friend's film
-/// library gets no pill of its own (the pill's own label says whose), but a type only they
-/// have does — otherwise that content is unreachable from the strip at all. And the selection
-/// capsule for a borrowed library rests on its TYPE's pill, so nothing is ever homeless.
+/// **A pill is a LIBRARY, and the favourite switch decides which ones exist** (spec
+/// `bibliotecas-carpetas-pills`, S1/S5). It used to be a type: a friend's film library rode YOUR
+/// Movies pill because the pill's own label said whose, and only a type nobody owned drew one.
+/// The owner's report is what that cost — two movie-shaped libraries, ONE Movies pill, and the
+/// second unreachable from the bar — so the strip now names one favourite library at a time.
+///
+/// What still holds is the switch's rule: a shared library of a type you OWN defaults OFF
+/// (`pins::default_on`), so it adds no pill; a type NOBODY owns defaults ON, so it does. The pill
+/// a borrowed library answers under is its own, and its label is its own name.
 #[test]
-fn the_tab_strip_grows_by_types_and_never_by_people() {
+fn the_strip_publishes_one_pill_per_favourite_library() {
     let _g = nj_base::testlock::serial();
     // The strip reads the favourite set, and the favourite set is resolved against the
     // RECORDED per-profile answer — so this test needs a session of its own, or it
@@ -833,29 +842,36 @@ fn the_tab_strip_grows_by_types_and_never_by_people() {
     assert_eq!(
         browse.tab_count(),
         2,
-        "your Movies, plus the shows nobody of yours provides"
+        "your Movies, plus the shows nobody of yours provides — their film library is OFF, \
+         because a shared library of a type you own defaults off"
     );
-    assert_eq!((browse.tab_title(0), browse.tab_title(1)), ("Movies", "TV Shows"));
-    assert_eq!(browse.state.tab_section(1), Some(2));
+    assert_eq!((browse.tab_title(0), browse.tab_title(1)), ("Movies", "Their Shows"),
+        "each pill wears its own library's title, borrowed or not");
+    assert_eq!(browse.state.tab_section(1), Some(2),
+        "the TV Shows TYPE door still lands on the only show library there is");
     assert_eq!(
         browse.tab_of_section(1),
-        Some(0),
-        "their films ride YOUR Movies pill — same type, one level"
+        None,
+        "…and their film library is no pill at all: the switch left it off"
     );
     assert_eq!(
         browse.tab_of_section(2),
         Some(1),
-        "their shows have a pill of their own"
+        "their shows have a pill of their own, named after them"
     );
 }
 /// The case a BOOLEAN type could not express, and the reason [`SecKind`] exists: "does an owned
-/// library have this kind" has to be asked of a real type, or a friend's library of a type you
-/// do not own rides one of your pills and nothing in it is reachable from the strip.
+/// library have this kind" has to be asked of a real type, because the SWITCH's default (`a
+/// shared library of a type you own is off`) is per type — and because the type doors
+/// (`LibraryCmd::Enter(SecKind::Show)`, `preferred`) still need one.
 ///
-/// Stated here with an owner who has ONLY films and a friend who also shares shows. It used to
-/// be stated with a friend's MUSIC library, which read better — the two servers differed by a
-/// type neither could be confused for — but music is no longer a type this product has a level
-/// for, and a test may not be the last place a deleted feature survives.
+/// Stated here with an owner who has ONLY films and a friend who also shares shows, so both
+/// answers are on one table: the friend's FILM library is not a favourite (a type you own is off
+/// by default) and their SHOW library is (a type nobody owns is on).
+///
+/// It used to be stated with a friend's MUSIC library, which read better — the two servers
+/// differed by a type neither could be confused for — but music is no longer a type this product
+/// has a level for, and a test may not be the last place a deleted feature survives.
 #[test]
 fn a_friends_library_of_a_type_you_do_not_own_gets_its_own_pill() {
     let _g = nj_base::testlock::serial();
@@ -882,7 +898,8 @@ fn a_friends_library_of_a_type_you_do_not_own_gets_its_own_pill() {
         2,
         "your films, plus the shows nobody of yours provides"
     );
-    assert_eq!(browse.tab_title(1), "TV Shows");
+    assert_eq!(browse.tab_title(1), "Their Shows",
+        "the pill wears the library's own name, borrowed or not");
     assert_eq!(
         browse.tab_of_section(2),
         Some(1),
@@ -890,8 +907,8 @@ fn a_friends_library_of_a_type_you_do_not_own_gets_its_own_pill() {
     );
     assert_eq!(
         browse.tab_of_section(1),
-        Some(0),
-        "…while their films still ride yours"
+        None,
+        "…while their films are no pill at all: a share of a type you own defaults off"
     );
     // the wire types this product has a level for — and the ones it deliberately does not, which
     // is what keeps an unplayable library out of the strip, the Sources panel and the grid at once
@@ -909,16 +926,18 @@ fn a_friends_library_of_a_type_you_do_not_own_gets_its_own_pill() {
         "a type with no level is still refused"
     );
 }
-/// **The deliverable, as an assertion**: the strip does not grow by PEOPLE. Its pill list —
-/// and therefore its width, which is a pure function of the labels — does not move as the
-/// roster grows from one server to three, because every borrowed library folds onto the pill of
-/// a type you already have. Only a type gaining its FIRST favourite library may widen it, which
-/// is the second half below.
+/// **The row is exactly the favourite set, and nothing else decides it** — the width hazard the
+/// type projection was built for, restated for one pill per LIBRARY (spec
+/// `bibliotecas-carpetas-pills`, S1/S5).
 ///
-/// The shape the design rejected is the control: a pill per section reaches eleven pills here,
-/// which is what measured 2133px against a 1540px track at three friends.
+/// What may never happen is a pill for a library the switch left OFF: three friends sharing
+/// films add three sections and no pill, because a shared library of a type you own defaults off.
+/// What must happen is a pill for every library that IS a favourite — including three friends'
+/// show libraries, which all default ON because nobody of yours provides shows. That is the
+/// accepted cost of the owner's verdict, and the strip SCROLLS to absorb it
+/// (`ui::widgets::tab_scroll_target`), which is why the count is what this test pins.
 #[test]
-fn the_strip_is_the_same_row_at_one_friend_and_at_three() {
+fn the_strip_grows_by_what_the_switch_keeps_and_not_by_people() {
     let _g = nj_base::testlock::serial();
     // The strip reads the favourite set, and the favourite set is resolved against the
     // RECORDED per-profile answer — so this test needs a session of its own, or it
@@ -949,7 +968,7 @@ fn the_strip_is_the_same_row_at_one_friend_and_at_three() {
     assert_eq!(
         alone,
         vec!["Movies"],
-        "a type with no favourite library draws no pill: we hold no shows yet"
+        "a library is a pill: we hold films and no shows yet"
     );
 
     for src in 1..=3 {
@@ -963,26 +982,25 @@ fn the_strip_is_the_same_row_at_one_friend_and_at_three() {
         assert_eq!(
             row(&browse),
             alone,
-            "source {src} added a pill — the strip must not grow by people"
+            "source {src} added a pill — a shared library of a type you own defaults OFF, so the \
+             strip must not grow by people"
         );
     }
     assert_eq!(browse.section_count(), 7, "seven libraries…");
-    assert_eq!(browse.tab_count(), 1, "…and still the one pill they all fold onto");
+    assert_eq!(browse.tab_count(), 1, "…and one pill, because the switch kept one");
 
-    // …and a type NOBODY owns grows the row by exactly one however many people share it. Every
-    // fixture above is a type we own, which is why this half needs saying separately: it is the
-    // only branch of the projection that can admit a borrowed library at all — a shared library
-    // of a type you have none of defaults ON (`pins::default_on`), so it really does arrive as
-    // a new pill rather than as a switched-off one nobody can reach.
+    // …and a type NOBODY owns defaults ON (`pins::default_on`), so each of those libraries is a
+    // pill of its own: the strip grows by FAVOURITE LIBRARIES, one per library, and the three
+    // friends' shows are three destinations rather than one borrowed "TV Shows" pill.
     for src in 1..=3 {
         browse.append_sections(src, vec![(9, "Their Shows".into(), SecKind::Show)]);
     }
     assert_eq!(
         browse.tab_count(),
-        2,
-        "three friends sharing shows are ONE TV Shows pill"
+        4,
+        "one film pill and three show pills — every favourite library is a destination"
     );
-    assert_eq!(row(&browse).len(), 2);
+    assert_eq!(row(&browse), vec!["Movies", "Their Shows", "Their Shows", "Their Shows"]);
 }
 /// A profile switch must not leave the previous account's pills on screen — and now that the
 /// strip is a projection of the FAVOURITE set rather than a permanent two, that is a statement
@@ -1028,7 +1046,8 @@ fn a_profile_switch_re_measures_the_strip_instead_of_keeping_the_last_accounts_p
     // the new account's own libraries land and the row is rebuilt from THEM
     browse.seed_sources(vec![a_source("nas-home", "", true)]);
     browse.append_sections(0, vec![(4, "Films".into(), SecKind::Movie)]);
-    assert_eq!((browse.tab_count(), browse.tab_title(0)), (1, "Movies"));
+    assert_eq!((browse.tab_count(), browse.tab_title(0)), (1, "Films"),
+        "the pill wears the new account's OWN library name, not a localized type's");
 }
 /// The strip's own generation moves when the ROW changes and not when the TABLE does — which,
 /// once a table is appended to one source at a time, are different questions. Every borrowed
@@ -1051,7 +1070,7 @@ fn only_a_changed_row_costs_the_tab_cache_a_re_measure() {
     browse.append_sections(0, vec![(1, "Movies".into(), SecKind::Movie)]);
     let (g0, table0) = (browse.state.tabs_gen(), browse.state.sections_gen());
 
-    // two friends' film libraries land: both fold onto your Movies pill
+    // two friends' film libraries land: neither is a FAVOURITE, so neither is a pill
     browse.append_sections(1, vec![(1, "Film Club".into(), SecKind::Movie)]);
     browse.append_sections(2, vec![(1, "Film Club".into(), SecKind::Movie)]);
     assert_ne!(
@@ -1066,20 +1085,34 @@ fn only_a_changed_row_costs_the_tab_cache_a_re_measure() {
     );
 
     // …and the other direction, which is the half that makes the generation worth having: a
-    // type gaining its FIRST favourite library really does reshape the row — a new pill — so
-    // this landing MUST cost a re-measure where the three above must not.
+    // friend's own Show library becomes a FAVOURITE (you own no show library), which really does
+    // reshape the row — a new pill — so this landing MUST cost a re-measure where the two above
+    // must not.
     browse.append_sections(2, vec![(9, "Their Shows".into(), SecKind::Show)]);
     assert_ne!(
         browse.state.tabs_gen(),
         g0,
         "a new pill appeared: the cached labels and widths are stale"
     );
+
+    // **A SECOND favourite library is a SECOND pill** — the reversal of the type projection
+    // (spec `bibliotecas-carpetas-pills`, S1/S5): it used to fold onto the pill the first one
+    // already had, which is exactly how a library went missing from the bar.
     let g1 = browse.state.tabs_gen();
     browse.append_sections(2, vec![(10, "More Shows".into(), SecKind::Show)]);
-    assert_eq!(
+    assert_ne!(
         browse.state.tabs_gen(),
         g1,
-        "…and the next one folds onto it again, costing nothing"
+        "every favourite library draws its own pill, so this one re-measures too"
+    );
+
+    // What still costs nothing is a landing the switch leaves OFF: a row for the table, no pill.
+    let g2 = browse.state.tabs_gen();
+    browse.append_sections(1, vec![(7, "Their Documentaries".into(), SecKind::Movie)]);
+    assert_eq!(
+        browse.state.tabs_gen(),
+        g2,
+        "a library the switch left off is not a destination"
     );
 }
 /// **The Sources panel cannot switch tabs, because it is scoped to the tab's own TYPE.**

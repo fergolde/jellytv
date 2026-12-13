@@ -165,6 +165,10 @@ pub(crate) const FAN_NAME: NameStyle =
 /// G1's `.ety div`: `font: 700 24px/1.12`, the neutral tile's 10% column inset, as written.
 pub(crate) const NEUTRAL_NAME: NameStyle =
     NameStyle { size: 24.0, step: 20.0, floor: 18.0, side: 25.0, lead: 1.12, upper: false, gap: 0.0 };
+/// The neutral tile's count line ("12 items \u{b7} Unwatched" under the name): one rung down
+/// from the name, same column, never wrapped past a single elided line.
+pub(crate) const NEUTRAL_SUB: NameStyle =
+    NameStyle { size: 18.0, step: 16.0, floor: 14.0, side: 25.0, lead: 1.12, upper: false, gap: 0.0 };
 /// `bottom:22px` — the least air under the name block, in mock px.
 const NAME_BOTTOM: f32 = 22.0;
 
@@ -394,11 +398,59 @@ pub(crate) fn layout(r: Rect, name_w: f32, name_h: f32) -> (Rect, Rect) {
 /// the row is a collection with no artwork (`thumb` empty) — an unresolved texture with a path
 /// behind it is merely still loading and keeps the ordinary skeleton.
 pub(crate) fn draw(p: Painter, rest: Rect, r: Rect, rad: f32, name: &str) {
+    draw_counted(p, rest, r, rad, name, None);
+}
+
+/// [`draw`] with an optional count line under the name ("12 items \u{b7} Unwatched" on a
+/// folder): the mark, name and count centre as one block, so a tile with a count reads as the
+/// same tile with one more line rather than a shifted one. `None` is exactly [`draw`].
+pub(crate) fn draw_counted(p: Painter, rest: Rect, r: Rect, rad: f32, name: &str,
+    sub: Option<&str>) {
     p.rrect_sheened(r, rad, theme::CARD_PLACEHOLDER);
-    let fit = fitted(name, &NEUTRAL_NAME, rest, neutral_band(rest));
-    let (glyph, column) = layout(r, fit.column, fit.height());
+    let sub_fit = sub.filter(|s| !s.is_empty()).map(|s| {
+        // One elided line: the count never wraps onto the name's band.
+        single_line(s, &NEUTRAL_SUB, rest.w)
+    });
+    let name_band = match &sub_fit {
+        Some(fit) => (neutral_band(rest) - fit.height()).max(0.0),
+        None => neutral_band(rest),
+    };
+    let fit = fitted(name, &NEUTRAL_NAME, rest, name_band);
+    let sub_h: f32 = sub_fit.as_ref().map(|f| f.height()).unwrap_or(0.0);
+    let gap = if sub_fit.is_some() { rest.w * GAP_RATIO * 0.5 } else { 0.0 };
+    let block_h = fit.height() + gap + sub_h;
+    let d = glyph_px(r.w);
+    let mgap = r.w * GAP_RATIO;
+    let top = r.y + (r.h - (d + mgap + block_h)) * 0.5;
+    let glyph = Rect::new(r.cx() - d * 0.5, top, d, d);
+    let column = Rect::new(r.cx() - fit.column * 0.5, top + d + mgap, fit.column, fit.height());
     icons::draw(p, Icon::Collection, glyph, theme::TEXT_TERTIARY);
     draw_lines(p, &fit, column.cx(), column.y + NAME_CAP_DROP * fit.sz as f32, theme::TEXT_SECONDARY);
+    if let Some(sub_fit) = &sub_fit {
+        draw_lines(p, sub_fit, r.cx(),
+            column.y + column.h + gap + NAME_CAP_DROP * sub_fit.sz as f32, theme::TEXT_TERTIARY);
+    }
+}
+
+/// Fit `text` to a single elided line at the style's normal size, shrinking toward floor.
+fn single_line(text: &str, style: &NameStyle, rest_w: f32) -> FittedName {
+    let k = type_k(rest_w);
+    let px = |v: f32| (v * k).round().max(1.0) as c_int;
+    let (normal, floor) = (px(style.size), px(style.floor).min(px(style.step)));
+    let column = (rest_w - 2.0 * style.side * k).max(1.0).floor();
+    let m = crate::ui::widgets::LegacyMeasure;
+    let mut sz = normal;
+    while sz > floor
+        && m.width_str(text, sz, true) > column
+    {
+        sz -= 1;
+    }
+    let text = if m.width_str(text, sz, true) > column {
+        elide(text, column, sz, &m)
+    } else {
+        text.to_owned()
+    };
+    FittedName { lines: vec![FittedLine { text, sz }], sz, pitch: sz as f32 * style.lead, column }
 }
 
 // ── The name on a baked fan: G1's `.art b`, set by [`fit_name`] and centred under the fan.

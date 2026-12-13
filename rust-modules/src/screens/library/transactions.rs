@@ -37,6 +37,10 @@ pub(super) enum GridAction {
     Unwatched { desired: bool },
     Genre { id: Option<String> },
     LibraryType(crate::browse::LibraryType),
+    /// **Drill into (or out of) a folder** — spec `bibliotecas-carpetas-pills` S2/S4. The whole
+    /// path, from the library's own level down (`[]` for that level): the folder a grid row names
+    /// is one press away from where the reader already is, and BACK is the same edit one level up.
+    Folder(Vec<String>),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -78,7 +82,7 @@ impl PendingTransactions {
     }
 }
 
-pub(super) const SHAPE: &str = "PendingTransactions{section:Option<{epoch:u32,index:u32,identity:{sid:u32,key:u64},kind:u32}>,grid:Option<{target:{epoch:u32,sid:u32,section:u64,query:u32},action:Sort{key:str,desc:bool}|Unwatched{desired:bool}|Genre{id:Option<str>}|LibraryType{code:u32}}>}";
+pub(super) const SHAPE: &str = "PendingTransactions{section:Option<{epoch:u32,index:u32,identity:{sid:u32,key:u64},kind:u32}>,grid:Option<{target:{epoch:u32,sid:u32,section:u64,query:u32},action:Sort{key:str,desc:bool}|Unwatched{desired:bool}|Genre{id:Option<str>}|LibraryType{code:u32}|Folder{path:[str]}}>}";
 
 impl nj_machine::machine::LogicalState for PendingTransactions {
     fn write(&self, c: &mut nj_machine::machine::Canon) {
@@ -97,6 +101,10 @@ impl nj_machine::machine::LogicalState for PendingTransactions {
                 GridAction::Unwatched { desired } => { c.u32(1).bool(*desired); }
                 GridAction::Genre { id } => { c.u32(2).option(id.as_deref(), |c, id| { c.str(id); }); }
                 GridAction::LibraryType(kind) => { c.u32(3).u32(kind.code()); }
+                GridAction::Folder(path) => {
+                    c.u32(4).seq(path.len());
+                    for step in path { c.str(step); }
+                }
             }
         });
     }
@@ -106,6 +114,7 @@ impl nj_machine::machine::LogicalState for PendingTransactions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nj_machine::machine::LogicalState;
 
     fn section(index: usize) -> SectionTarget {
         SectionTarget {
@@ -163,5 +172,24 @@ mod tests {
             GridAction::Unwatched { desired: true },
             GridAction::Unwatched { desired: false }
         );
+    }
+
+    /// **A folder path is its identity, and one level up is a different transaction.** Two folders
+    /// with the same depth and a different name are not the same edit (a swapped commit would
+    /// return the reader to the wrong directory), and non-ASCII has to fit the same canonical
+    /// budget as everything else.
+    #[test]
+    fn a_folder_path_is_canonical_and_ordered() {
+        let canon = |path: &[&str]| {
+            let mut pending = PendingTransactions::default();
+            pending.request_grid(grid(3), GridAction::Folder(
+                path.iter().map(|s| (*s).to_string()).collect()));
+            pending.hash()
+        };
+        assert_ne!(canon(&["1", "2"]), canon(&["1", "3"]), "the name is part of it");
+        assert_ne!(canon(&["1", "2"]), canon(&["1"]), "a level is part of it");
+        assert_ne!(canon(&["1", "2"]), canon(&["2", "1"]), "the order is part of it");
+        assert_eq!(canon(&["Kinderfilme"]), canon(&["Kinderfilme"]));
+        assert_ne!(canon(&["Kinderfilme"]), canon(&["Kinderfilme2"]), "no prefix aliasing");
     }
 }

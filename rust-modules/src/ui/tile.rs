@@ -14,9 +14,14 @@
 pub(crate) use nj_base::tile::Tile;
 
 /// What an item IS, as far as a tile's caption and art care. The library draws a season, an
-/// episode and a collection differently from everything else, so those three are named; a movie
-/// and a show are named for completeness, and a kind the application sends that the library has no
-/// rule for is [`TileKind::Other`] (it reads as none of the three).
+/// episode, a collection and a folder differently from everything else, so those four are named; a
+/// movie and a show are named for completeness, and a kind the application sends that the library
+/// has no rule for is [`TileKind::Other`] (it reads as none of the three).
+///
+/// **[`TileKind::Folder`] is a CONTAINER, not a title** — a directory a non-recursive listing
+/// (a documentaries library's subfolders) puts in the grid. It is opened rather than played, it
+/// carries no art, and the one fact it can state about itself is how many of the files inside it
+/// are still unwatched, which is its caption.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum TileKind {
     #[default]
@@ -28,6 +33,9 @@ pub enum TileKind {
     /// A Live TV channel. Its artwork is the channel's LOGO, drawn whole on a plain card
     /// (`widgets::channel_logo_rect`) rather than cover-cropped like a poster.
     Channel,
+    /// A directory a non-recursive listing puts in the grid: a CONTAINER that is opened rather
+    /// than played, and whose one caption fact is how many files inside it are still unwatched.
+    Folder,
     Other,
 }
 
@@ -75,6 +83,9 @@ pub struct TileFacts<'a> {
     pub ep_index: i32,
     /// A collection's member count; 0 on every other kind.
     pub child_count: i64,
+    /// How many of a **folder's** files are still unwatched; 0 on every other kind. The caption a
+    /// directory wears while focused ("9 items · Unwatched").
+    pub unplayed_count: i64,
     /// `Some` while the item is in progress — see [`Resume`].
     pub resume: Option<Resume>,
     /// Finished — the corner tick's fact (see [`Tile::watched`]).

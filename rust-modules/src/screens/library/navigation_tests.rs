@@ -279,26 +279,16 @@ fn shows_requested_before_discovery_stays_loading_and_never_fetches_the_foreign_
     assert!((0..12).all(|i| fixture.listing.view().item(i).unwrap().kind == 1));
 }
 
+/// A section selection that arrives from OUTSIDE the page (`AppMsg::LibrarySelect` — the strip
+/// pill above every library since the in-page row was removed, spec `bibliotecas-carpetas-pills`
+/// ronda 3 A) still books the section transaction, so the strip and the page cannot drift apart.
 #[test]
-fn an_external_sources_selection_reseats_the_library_row_once_not_on_metadata_refresh() {
+fn an_external_selection_books_the_section_transaction() {
     let _guard = nj_base::testlock::serial();
-    let mut fixture = Fixture::new(12, 12, 0);
+    let fixture = Fixture::new(12, 12, 0);
     let mut page = fixture.screen();
     page.initial = false;
     let mut engine = FocusEngine::new();
-    assert!(
-        page.libraries.iter().any(|(elem, _)| *elem == MORE),
-        "the fixture must have actual overflow"
-    );
-    engine.set(OWNER, page.key(MORE), Some(LIBRARY_GROUP), By::Restore);
-    let effects = fixture.step(&mut page, &mut engine, ScreenEvent::Activate(MORE));
-    assert!(effects.iter().any(|effect| matches!(
-        effect,
-        AppFx::Library(LibraryReq::Menu {
-            kind: crate::screens::registry::LibraryMenuKind::Sources,
-            ..
-        })
-    )));
     let target = SectionAddress {
         epoch: fixture.epoch,
         sid: crate::catalog::ServerId::UNSET,
@@ -319,54 +309,113 @@ fn an_external_sources_selection_reseats_the_library_row_once_not_on_metadata_re
     );
     assert!(effects.iter().any(|effect| matches!(effect, AppFx::Store(_, StoreCmd::Browse(
         BrowseCmd::Addressed { target: actual, work: LibraryWork::Commit { select: true, .. } })) if *actual == target)));
-    fixture.publish(2, 12);
-    fixture.step(
-        &mut page,
-        &mut engine,
-        ScreenEvent::StoreChanged(StoreId::Browse.ord(), 1),
+}
+
+/// The RED key, in the raw pair a webOS `SDL_KeyboardEvent` carries: `sym` 0 and the wcode the
+/// dev set measured (`docs/remote-keys.md` §9).
+fn red_press() -> ScreenEvent<TestHost> {
+    ScreenEvent::Input(nj_machine::machine::InputEvent {
+        at: Tick::default(),
+        source: nj_machine::machine::Source::Script,
+        kind: InputKind::Key {
+            key: Key::Other,
+            sym: 0,
+            wcode: 486,
+            edge: Edge::Down,
+            at_edge: false,
+        },
+    })
+}
+
+/// **C3** (`bibliotecas-carpetas-pills`, *Correcciones*): RED on the focused item shows everything
+/// about it — the detail page, where the file's whole name reads instead of the cell's elided line.
+#[test]
+fn the_red_button_opens_the_focused_items_information() {
+    let _guard = nj_base::testlock::serial();
+    let fixture = Fixture::new(1, 12, 0);
+    let mut page = fixture.screen();
+    let elem = page.pair.detail.elem_at(1).expect("the second grid card");
+    let mut engine = FocusEngine::new();
+    engine.set(
+        OWNER,
+        page.key(elem),
+        Some(page.pair.groups_config().detail),
+        By::Restore,
     );
-    let selected = page
-        .libraries
-        .iter()
-        .position(|(_, index)| *index == 2)
-        .unwrap();
+    let effects = fixture.step(&mut page, &mut engine, red_press());
     assert!(
-        selected > 0,
-        "a first-slot fallback must not accidentally satisfy this test"
+        effects.iter().any(|effect| matches!(effect,
+            AppFx::Content(crate::screens::registry::ContentReq::Push(
+                crate::screens::registry::ContentArg::Detail { rk, .. })) if rk == "2")),
+        "RED must open the focused card's own information"
     );
-    let wanted = page.key(page.libraries[selected].0);
-    fixture.step(
-        &mut page,
-        &mut engine,
-        ScreenEvent::Tick(Tick {
-            ms: 96,
-            dt_us: 16_000,
-        }),
+    assert!(
+        !effects.iter().any(|effect| matches!(effect, AppFx::Library(LibraryReq::Play { .. }))),
+        "RED describes the item; it never starts it"
     );
-    assert_eq!(
-        engine.current(OWNER),
-        Some(wanted),
-        "the row must seat the library selected in Sources"
+}
+
+/// PRESERVE: OK on the same card is still the plain activation — the detail — and RED is not
+/// claimed where no item is focused (a chip or a pill), so the press reaches the global ladder.
+#[test]
+fn the_red_button_claims_only_an_item() {
+    let _guard = nj_base::testlock::serial();
+    let fixture = Fixture::new(1, 12, 0);
+    let mut page = fixture.screen();
+    let mut engine = FocusEngine::new();
+    engine.set(OWNER, page.key(SORT), Some(page.toolbar), By::Restore);
+    let effects = fixture.step(&mut page, &mut engine, red_press());
+    assert!(
+        !effects.iter().any(|effect| matches!(effect, AppFx::Content(_) | AppFx::Library(_))),
+        "a chip owns no item, so RED is nobody's here"
     );
-    engine.set(OWNER, page.key(MORE), Some(LIBRARY_GROUP), By::Dir);
-    fixture.publish(2, 24);
-    fixture.step(
-        &mut page,
-        &mut engine,
-        ScreenEvent::StoreChanged(StoreId::Browse.ord(), 2),
+    let elem = page.pair.detail.elem_at(0).expect("the first grid card");
+    engine.set(
+        OWNER,
+        page.key(elem),
+        Some(page.pair.groups_config().detail),
+        By::Restore,
     );
-    fixture.step(
-        &mut page,
-        &mut engine,
-        ScreenEvent::Tick(Tick {
-            ms: 112,
-            dt_us: 16_000,
-        }),
+    let effects = fixture.step(&mut page, &mut engine, ScreenEvent::Activate(elem));
+    assert!(
+        effects.iter().any(|effect| matches!(effect,
+            AppFx::Library(LibraryReq::Detail { rk, .. }) if rk == "1")),
+        "OK still opens the item's page"
     );
-    assert_eq!(
-        engine.current(OWNER),
-        Some(page.key(MORE)),
-        "same-selection refresh must not leash the cursor"
+}
+
+/// A FOLDER is a container with no page of its own: RED over one opens nothing (its OK descends
+/// into it), so the press never names an item that has no information to show.
+#[test]
+fn the_red_button_opens_nothing_over_a_folder() {
+    let _guard = nj_base::testlock::serial();
+    let mut fixture = Fixture::new(1, 1, 0);
+    let sid = crate::catalog::ServerId::UNSET;
+    fixture.listing = crate::browse::view::ListingSnapshot::fixture(
+        sid,
+        vec![Some(crate::catalog_fetch::PmsMovie {
+            sid,
+            kind: crate::catalog_fetch::jf_row::KIND_FOLDER,
+            rk: "folder-1".into(),
+            title: "Documentaries".into(),
+            child_count: 4,
+            ..Default::default()
+        })],
+        Vec::new(),
+    );
+    let mut page = fixture.screen();
+    let elem = page.pair.detail.elem_at(0).expect("the folder card");
+    let mut engine = FocusEngine::new();
+    engine.set(
+        OWNER,
+        page.key(elem),
+        Some(page.pair.groups_config().detail),
+        By::Restore,
+    );
+    let effects = fixture.step(&mut page, &mut engine, red_press());
+    assert!(
+        !effects.iter().any(|effect| matches!(effect, AppFx::Content(_))),
+        "a folder has no page to open"
     );
 }
 
@@ -377,11 +426,10 @@ fn source_controls_and_document_groups_match_bare_shelves_full_and_failed_conten
         (0, 0, 0, false),
         (2, 0, 2, false),
         (2, 12, 2, false),
-        // A SINGLE favourite (issue #100/#165) never contributes a selector group any more —
-        // `SectionView` carries no ownership bit to make it ambiguous, see
-        // `screens/library/tests.rs`'s `a_single_favourite_library_draws_no_selector`. This tuple
-        // keeps the 1-library case in the census below, now asserting its ABSENCE rather than its
-        // presence.
+        // The favourite COUNT cannot change the census any more: the in-page library row is gone
+        // (spec `bibliotecas-carpetas-pills` ronda 3 A), so one pinned library and two produce the
+        // same document. This tuple keeps that invariance in the table rather than dropping the
+        // case it used to cover.
         (1, 12, 0, false),
         (2, 0, 2, true),
     ] {
@@ -398,9 +446,6 @@ fn source_controls_and_document_groups_match_bare_shelves_full_and_failed_conten
         let mut groups = Vec::new();
         page.groups(&fixture.cx(&engine), &mut groups);
         let mut expected = Vec::new();
-        if libraries > 1 {
-            expected.push(LIBRARY_GROUP);
-        }
         expected.extend(page.shelves.iter().map(|shelf| shelf.group));
         assert_eq!(page.shelves.len(), shelves);
         // An empty answer keeps the heading row (its TYPE chip leaves the empty listing); only a
@@ -659,7 +704,6 @@ fn a_shelf_landing_never_moves_a_restored_seat_at_the_head() {
     };
     fixture.step(&mut page, &mut engine, ScreenEvent::Mount);
     frames(&fixture, &mut page, &mut engine, 3);
-    assert!(page.libraries.is_empty(), "one library per kind draws no selector");
     assert_eq!(engine.current(OWNER), Some(page.key(TYPE)));
     fixture.direction(&mut page, &mut engine, Dir::Right);
     assert_eq!(engine.current(OWNER), Some(page.key(SORT)));

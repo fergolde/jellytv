@@ -338,6 +338,7 @@ mod tests {
             assert_eq!(SecKind::from_wire(kind.wire()), Some(kind), "a remembered library keeps its type");
             assert_eq!(SecKind::ALL[kind.index()], kind);
         }
-        assert_eq!(TAB_KINDS, SecKind::ALL, "every type can have a pill");
+        // `TAB_KINDS` is the pill set, not `SecKind::ALL`: `Other` is a library type, not a pill.
+        assert_eq!(TAB_KINDS, [SecKind::Movie, SecKind::Show], "every type can have a pill");
     }
 }
