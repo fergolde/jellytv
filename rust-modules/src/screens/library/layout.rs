@@ -281,12 +281,12 @@ mod tests {
 
     #[test]
     fn all_heading_leaves_before_it_overlaps_the_main_bar() {
-        let layout = Layout::new(false, &[], 3000, true);
+        let layout = Layout::new(&[], 3000, true);
         let last = CONTENT_TOP + layout.grid_block_top() - crate::ui::widgets::TOP_BAR_BOTTOM;
         assert_eq!(layout.grid_heading_y(last), Some(crate::ui::widgets::TOP_BAR_BOTTOM));
         assert_eq!(layout.grid_heading_y(last + 1.0), None);
         assert_eq!(layout.grid_heading_y(layout.max_scroll()), None);
-        assert_eq!(Layout::new(false, &[], 0, false).grid_heading_y(0.0), None);
+        assert_eq!(Layout::new(&[], 0, false).grid_heading_y(0.0), None);
     }
 
     #[test]

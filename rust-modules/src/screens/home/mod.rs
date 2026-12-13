@@ -1238,9 +1238,11 @@ impl HomeScreen {
         })
     }
 
-    /// **The strip offset a [`HomeTab`] seats.** `Home` and `Search` are fixed doors; `Movies` and
-    /// `Shows` are the dev harness's type doors and resolve to the pill of the library that type
-    /// opens, which is what `HomeCmd::FocusStrip`'s recorded command JSON still names.
+    /// **The strip offset a [`HomeTab`] seats.** `Home` and `Search` are fixed doors; `Movies`,
+    /// `Shows` and `Others` are the dev harness's type doors and resolve to the pill of the library
+    /// that type opens, which is what `HomeCmd::FocusStrip`'s recorded command JSON still names.
+    /// `Playlists` and `LiveTv` seat nothing: the bar is `[Home, one pill per library, Search]` plus
+    /// the chip, so no pill of the fork's strip names either destination.
     fn strip_seat<H: HomeLike>(tab: HomeTab, cx: &Cx<'_, H>) -> Option<u32> {
         use crate::stores::browse::StripTab;
         let strip = H::strip(cx);
@@ -1251,6 +1253,11 @@ impl HomeScreen {
                 .map(|offset| crate::ui::dispatch::STRIP_BASE + offset as u32),
             HomeTab::Shows => return strip.of_kind(crate::browse::SecKind::Show)
                 .map(|offset| crate::ui::dispatch::STRIP_BASE + offset as u32),
+            HomeTab::Others => return strip.of_kind(crate::browse::SecKind::Other)
+                .map(|offset| crate::ui::dispatch::STRIP_BASE + offset as u32),
+            // A playlist or a Live TV channel has no pill: `StripTab` is `Home`/`Search`/`Account`
+            // plus library identities, so these doors are not seats rather than another pill's.
+            HomeTab::Playlists | HomeTab::LiveTv => return None,
         };
         strip.of(door).map(|offset| crate::ui::dispatch::STRIP_BASE + offset as u32)
     }
