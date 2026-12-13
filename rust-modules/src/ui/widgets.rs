@@ -649,6 +649,18 @@ pub(crate) fn card_art_request<'a>(art: &Art<'a>) -> Option<(u16, &'a str, c_int
     })
 }
 
+/// Where a channel's `tw`×`th` logo sits on its card `r`: the whole logo, aspect kept, centred
+/// inside the card less a margin of a tenth of its width — the CONTAIN fit, so a wide logo on a
+/// portrait card is a band across its middle rather than a crop of its centre. A source with no
+/// size yet answers the inset box itself.
+pub(crate) fn channel_logo_rect(r: Rect, tw: f32, th: f32) -> Rect {
+    let inner = r.inset(r.w * 0.1);
+    if !(tw > 0.0) || !(th > 0.0) || inner.w <= 0.0 || inner.h <= 0.0 { return inner; }
+    let k = (inner.w / tw).min(inner.h / th);
+    let (w, h) = (tw * k, th * k);
+    Rect::new(inner.cx() - w * 0.5, inner.cy() - h * 0.5, w, h)
+}
+
 /// The name a poster card draws on the neutral collection tile, when it draws one: a collection
 /// row whose server sent no `thumb`. A composite or custom thumb is artwork and draws as a poster.
 fn neutral_collection_name<'a>(m: Option<&TileFacts<'a>>) -> Option<&'a str> {
@@ -679,6 +691,19 @@ pub(crate) fn card_named(p: Painter, frame: Rect, art: Art, fan_name: Option<&st
     // screen nor its springs can forget to report a new positional expression.
     let image = resolve_card_art(p, r, &art);
     match art {
+        Art::Poster(Some(m)) if m.kind == TileKind::Channel => {
+            // A channel's picture is its logo, whatever its shape: drawn whole and centred on a
+            // plain card, never cropped. A channel without one (or still loading) is the card.
+            p.rrect_sheened(r, rad, theme::CARD_PLACEHOLDER);
+            let (t, tw, th) = image;
+            if t != 0 {
+                p.tex(t, channel_logo_rect(r, tw, th), 0.0, theme::TINT_WHITE);
+            } else if m.thumb.is_empty() {
+                let d = ((r.w * PERSON_GLYPH_RATIO) / 4.0).round() * 4.0;
+                crate::ui::icons::draw(p, crate::ui::icons::Icon::Play,
+                    Rect::new(r.cx() - d * 0.5, r.cy() - d * 0.5, d, d), theme::TEXT_TERTIARY);
+            }
+        }
         Art::Poster(m) => {
             // **The ROW's server, not the current one.** A `thumb` path is a key on the server that
             // issued it — image-transcode paths embed a server-local ratingKey — so a bare
@@ -1264,6 +1289,25 @@ pub(crate) fn progress_bar(p: Painter, card: Rect, rad: f32, h: f32, frac: f32) 
         p.rrect(card, rad, rad, theme::RESUME_TRACK);
     }
     p.clip_clear();
+}
+
+/// A free-standing METER: a capsule `rect` filled `frac` of the way from its left end — how much of
+/// a Live TV programme has aired. Unlike [`progress_bar`] it stands on its own rather than along a
+/// card's bottom edge, so it draws no clip (a caller's clip survives it). Fill and track are split at
+/// the fraction, as there, so the two translucent fills never share a pixel; the split is a whole
+/// pixel, and each half keeps the capsule's round outer end.
+pub(crate) fn meter(p: Painter, rect: Rect, frac: f32, fill: [f32; 4], track: [f32; 4]) {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return;
+    }
+    let rad = rect.h / 2.0;
+    let split = (rect.x + rect.w * frac.clamp(0.0, 1.0)).round().clamp(rect.x, rect.x + rect.w);
+    if split > rect.x {
+        p.rrect(Rect::new(rect.x, rect.y, split - rect.x, rect.h), rad, rad, fill);
+    }
+    if split < rect.x + rect.w {
+        p.rrect(Rect::new(split, rect.y, rect.x + rect.w - split, rect.h), rad, rad, track);
+    }
 }
 
 /// The corner radius of the Person bio and Collection summary `ui::text_lift` blocks.
@@ -2397,8 +2441,8 @@ fn chip_capsule(p: Painter, cap: Rect, e: f32, bar_material: Option<nj_gfx::gfx:
 
 /// **The top-left profile chip** — the whole control, not just its picture: the avatar texture (or
 /// an initial / person-glyph fallback) with the shared tile shadow + sheen, at [`CHIP_FRAME`], with
-/// `StripRender`'s `chip_expand` focus unfurl. Drawn verbatim by Home, the Library and Search, which is what a
-/// piece of SHARED chrome should mean. The session lookup (mutex + UserRef clone) is snapshotted
+/// `StripRender`'s `chip_expand` focus unfurl. All top-level tabs draw this control.
+/// The session lookup (mutex + UserRef clone) is snapshotted
 /// per profile GENERATION, not per frame.
 ///
 /// It used to take the rect and the focus amount from its caller, which is how the three screens
@@ -2570,8 +2614,7 @@ pub(crate) fn profile_chip_with(p: Painter, data: ProfileChipRead<'_>, chip_expa
 /// (`ui::screen::Scrim`, drawn by `ModalStack::draw_scrims`), for the one surface in the app that
 /// hangs off a piece of shared CHROME rather than off a card.
 ///
-/// It lives HERE, beside the chip itself, for the reason the chip does: the control is drawn
-/// verbatim by Home, the Library and Search, and the menu can be opened from any of the three.
+/// Every shared-bar page draws this control and can open the account menu.
 /// It was Home's own `redraw_profile_chip` while Home was the only screen
 /// whose chip could be pressed, which would have lifted the HOME chip's spring over whichever page
 /// the user was actually on — and there is only one chip, so there is only one lift.
@@ -5447,7 +5490,7 @@ const TAB_GAP: f32 = 16.0;
 const TAB_SIDE_CLEAR: f32 = CHIP_FRAME.x + CHIP_D + theme::space::MD;
 const TAB_VIEW_MAX: f32 = crate::ui::consts::SCR_W - 2.0 * (TAB_SIDE_CLEAR + TAB_TRACK_PAD);
 /// **The shared top bar's outermost drawn chrome, for the overscan audit**
-/// ([`crate::ui::consts::SAFE`]) — the one band Home, the Library and Search all wear, i.e. the
+/// ([`crate::ui::consts::SAFE`]) — the band all top-level tabs wear, i.e. the
 /// "main page" LG's checklist item #2 is about.
 ///
 /// Each rect is the widest/tallest state the thing can be in: the track at [`TAB_VIEW_MAX`] (past
@@ -5485,7 +5528,7 @@ pub(crate) fn overscan_rects(out: &mut Vec<(&'static str, Rect)>) {
 const K_TAB_SCROLL: f32 = 240.0;
 /// **The shared top bar's motion state — owned by the application bridge, never a static**
 /// (restructure phase 12, PX-WIDGETS). The one `Bridge` that implements `Rig::draw_chrome` owns
-/// this scroll, capsule motion and chip unfurl across Home/Library/Search route changes. Captured
+/// this scroll, capsule motion and chip unfurl across tab changes. Captured
 /// profile/label resources live beside it in `ChromeSnapshot`; tab glass cadence, density and the
 /// material published by paint live in the application's per-frame `GlassPlan::tab` owner.
 ///
@@ -5505,8 +5548,7 @@ pub(crate) struct StripRender {
     /// which is what puts the capsule on the new pill while the grid is still dissolving under it.
     top_strip: TabStrip,
     /// How far the chip is into its focused face, 0..1. Owned here for the same reason `tab_scroll`
-    /// is: ONE bar is drawn by three screens, and the unfurl has to carry ACROSS a
-    /// Home↔Library↔Search route flip rather than restart on the far side. It lived in `home.rs`
+    /// is: the shared bar keeps its unfurl in motion across tab changes. It lived in `home.rs`
     /// while Home was the only screen the chip could be focused on.
     chip_expand: crate::ui::Spring,
 }

@@ -1,25 +1,24 @@
 //! Application-owned data for the shared bar. Capture before stepping a frame; paint consumes
 //! borrowed strings and never opens the session file or polls the Browse vocabulary.
 
+use crate::screens::registry::HomeTab;
 use crate::ui::containers::tabs::StripMember;
 use crate::ui::dispatch::STRIP_BASE;
 use nj_machine::machine::{FocusKey, Measure};
 use crate::ui::widgets::{self, ChromeRead, ProfileChipRead, TabLabels, TopFocus};
 use crate::stores::browse::{DirectoryView, StripTab, TabLibrary};
 
+// PENDING(v0.13.0 integration): upstream v0.13.0 published a Playlists and a Live TV pill
+// between the last library and Search, and the fork's strip does not. `playlist_server`,
+// `note_live_tv` and `live_server` stay because Home's On Now shelf and the Playlists/Live TV
+// pages still read them, but the bar no longer offers either destination: re-adding them is a
+// product decision (they need a `StripTab` door the pills projection does not have).
 /// The shared strip's destinations — **one pill per LIBRARY** (spec `bibliotecas-carpetas-pills`,
 /// S1/S5), plus the two fixed doors and the profile chip.
 ///
 /// The projection's own name for them is [`StripTab`]; this alias is the app's, so a press decoded
 /// by a page and a key published by the bar cannot drift into two vocabularies.
 pub(crate) use crate::stores::browse::StripTab as Pill;
-
-/// The destination strip position `i` names, `Home` for an offset the current strip does not
-/// publish — a pointer may name the last presented map after favourites changed, and the one fixed
-/// destination is the safe place to land.
-pub(crate) fn pill_at(directory: DirectoryView<'_>, i: usize) -> Pill {
-    directory.strip().at(i).unwrap_or(Pill::Home)
-}
 
 /// The strip position of a destination, or `None` when the current strip does not publish it.
 pub(crate) fn pill_of(directory: DirectoryView<'_>, pill: Pill) -> Option<usize> {
@@ -29,6 +28,10 @@ pub(crate) fn pill_of(directory: DirectoryView<'_>, pill: Pill) -> Option<usize>
 #[derive(Default)]
 pub(crate) struct ChromeSnapshot {
     tabs_generation: Option<u32>,
+    binding: Option<(u32, u32)>,
+    playlist_server: Option<crate::catalog::ServerId>,
+    /// The current server's Home has an On Now shelf, so it has Live TV ([`Self::note_live_tv`]).
+    live_tv: bool,
     profile_generation: Option<u32>,
     session_watch: crate::catalog::session::VisibleSessionWatch,
     labels: Vec<String>,
@@ -52,6 +55,16 @@ impl ChromeSnapshot {
 
     pub(crate) fn refresh_with_profile(&mut self, measure: &dyn Measure, directory: DirectoryView<'_>,
         captured: Option<(&crate::catalog::session::CurrentProfile, &crate::catalog::session::Session)>) {
+        // A replay publishes its own captured Plex session. Only an authenticated, current
+        // Jellyfin server can supply this destination. Recheck on a new slot, token or profile.
+        let client = if captured.is_none() { crate::catalog::client_opt() } else { None };
+        let binding = client.map(|c| (c.instance_gen(), c.token_gen()));
+        if self.binding != binding {
+            self.playlist_server = client.filter(|c| c.jf().is_some() && crate::jf::store::current()
+                .is_some_and(|u| u.server == c.origin().server_url() && !u.token.is_empty() && u.token == c.current_token()))
+                .map(|c| c.id());
+            self.binding = binding;
+        }
         let generation = directory.tabs_gen();
         if self.tabs_generation != Some(generation) {
             // **One pill per favourite LIBRARY, keyed by its offset in the strip and labelled with
@@ -98,6 +111,21 @@ impl ChromeSnapshot {
                 widgets::profile_chip_text(&label, &initial, measure);
             self.profile_generation = Some(generation);
         }
+    }
+
+    pub(crate) fn playlist_server(&self) -> Option<crate::catalog::ServerId> { self.playlist_server }
+
+    /// Whether the current server has Live TV, as Home's On Now shelf shows it. Read at the next
+    /// refresh, which then offers or withdraws the Live TV pill.
+    pub(crate) fn note_live_tv(&mut self, on: bool) { self.live_tv = on; }
+
+    /// The server the Live TV tab reads, while it offers one.
+    pub(crate) fn live_server(&self) -> Option<crate::catalog::ServerId> {
+        self.playlist_server.filter(|_| self.live_tv)
+    }
+
+    pub(crate) fn destination(&self, index: usize) -> HomeTab {
+        self.keys.get(index).copied().and_then(HomeTab::from_strip_elem).unwrap_or(HomeTab::Home)
     }
 
     pub(crate) fn labels(&self) -> TabLabels<'_> {
@@ -254,13 +282,10 @@ mod tests {
             "a library the captured strip no longer carries borrows no other pill");
         assert_eq!(snapshot.search_selection(), Some(5));
 
-        // …and the app's press/seat arithmetic is the projection's, both directions.
-        assert_eq!(pill_at(directory.view(), 3), Pill::Library(third));
+        // …and the app's seat arithmetic is the projection's. The OTHER direction, offset →
+        // destination, is the projection's own `Strip::at`, pinned in `browse::view` — a press is
+        // decoded by the door it landed on, never by arithmetic repeated in the app.
         assert_eq!(pill_of(directory.view(), Pill::Library(third)), Some(3));
-        assert_eq!(pill_at(directory.view(), 5), Pill::Search);
-        assert_eq!(pill_at(directory.view(), 6), Pill::Account);
-        assert_eq!(pill_at(directory.view(), 7), Pill::Home,
-            "an offset the strip does not publish lands on the one fixed destination");
         assert_eq!(directory.view().strip().chip() + 1, 7, "four libraries, Home, Search, chip");
     }
 
@@ -293,7 +318,28 @@ mod tests {
         assert_eq!(snapshot.chip, STRIP_BASE + 3);
         assert_eq!(snapshot.library_selection((two, 1)), None,
             "the switched-off library is not a destination any more");
-        assert_eq!(pill_at(on.view(), 2), Pill::Search);
+    }
+
+    #[test]
+    fn the_playlists_tab_tracks_the_signed_in_server_across_a_server_change() {
+        let _serial = nj_base::testlock::serial();
+        let _session = crate::catalog::session::TempSession::new("playlist-tab");
+        crate::catalog::reset_servers_for_test();
+        let jf = crate::catalog::register_for_test("playlist-jellyfin", "127.0.0.1", 8096, "synthetic-token", "fixture");
+        let plex = crate::catalog::register_for_test("playlist-plex", "127.0.0.1", 32400, "fixture-token", "fixture");
+        let origin = crate::catalog::client_for(jf).unwrap().origin();
+        crate::jf::seat::register_with(origin, Default::default());
+        let _signin = crate::jf::preferences::LiveSignInForTest::new(&origin.server_url(), "viewer");
+        let mut snapshot = ChromeSnapshot::default();
+        let directory = directory(&[]);
+        let measure = crate::ui::fixture::FixtureMeasure;
+        for (sid, available) in [(jf, true), (plex, false), (jf, true)] {
+            assert!(crate::catalog::set_current(sid));
+            snapshot.refresh(&measure, directory.view());
+            assert_eq!(snapshot.playlist_server(), available.then_some(jf));
+        }
+        crate::jf::seat::forget(origin);
+        crate::catalog::reset_servers_for_test();
     }
 
     #[test]

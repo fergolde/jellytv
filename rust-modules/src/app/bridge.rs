@@ -650,10 +650,15 @@ impl Bridge {
         Some((item, crate::ui::popover::Opener { rect: Some(rect), ..crate::ui::popover::Opener::NONE }))
     }
 
+    pub(crate) fn strip_destination(&self, index: usize) -> HomeTab { self.chrome.destination(index) }
+
     pub(crate) fn search_tab_available(&self, tab: HomeTab) -> bool {
         match tab {
             HomeTab::Movies => self.directory.view().preferred(crate::browse::SecKind::Movie).is_some(),
             HomeTab::Shows => self.directory.view().preferred(crate::browse::SecKind::Show).is_some(),
+            HomeTab::Others => self.directory.view().preferred(crate::browse::SecKind::Other).is_some(),
+            HomeTab::Playlists => self.chrome.playlist_server().is_some(),
+            HomeTab::LiveTv => self.chrome.live_server().is_some(),
             _ => true,
         }
     }
@@ -852,7 +857,10 @@ impl Bridge {
         let route = d.top_arg().cloned().unwrap_or(AppArg::Home);
         let route = &route;
         let search = *route == AppArg::Search;
-        if matches!(route, AppArg::Home | AppArg::Library) || search {
+        if Self::draws_chrome_for(route) {
+            // v0.13.0's Playlists and Live TV pages still wear the bar; the fork's strip publishes
+            // no pill for them, so the fallback below is the Home door.
+            self.chrome.note_live_tv(self.hubs.view().has_identifier(crate::jf::LIVE_SHELF));
             if let Some(io) = &self.home_io {
                 refresh_chrome(&mut self.chrome, &self.measure, self.directory.view(),
                     Some((&io.profile, &io.preferences)));
@@ -1306,7 +1314,7 @@ impl Bridge {
     /// have been surfaces since phase 10, so the page UNDER one is the top page and answers for
     /// itself. `route_wears_tab_bar`'s old `page_of` resolution — "which page is this popover
     /// route over" — has nothing left to resolve and went with the routes in D1.
-    fn draws_chrome_for(arg: &AppArg) -> bool {
+    pub(super) fn draws_chrome_for(arg: &AppArg) -> bool {
         use crate::ui::screen::ScreenArg;
         arg.chrome() == nj_machine::machine::Chrome::TabBar
     }
@@ -1605,6 +1613,27 @@ impl Bridge {
                 Delivery::Machine(AppMsg::Session(crate::auth::owner::SessionEvent::Command(command))))),
             AppFx::SessionEffect(effect) => self.session_effect(effect, out),
             AppFx::Preferences(command) => super::preferences::execute(command),
+            AppFx::Playlist { sid, request, reply } => {
+                let session = crate::jf::playlists::Session::capture(sid);
+                nj_base::task::spawn_small("playlist", move || {
+                    let result = session.and_then(|s| s.execute(request));
+                    let _ = reply.send(result);
+                    nj_machine::idle::invalidate();
+                });
+            }
+            AppFx::LiveGuide { sid, reply } => {
+                nj_base::task::spawn_small("live-guide", move || {
+                    let _ = reply.send(crate::jf::livetv::guide(sid));
+                    nj_machine::idle::invalidate();
+                });
+            }
+            AppFx::LiveFavourite { sid, channel, on, reply } => {
+                nj_base::task::spawn_small("live-favourite", move || {
+                    let taken = crate::jf::livetv::set_favourite(sid, &channel, on).is_ok();
+                    let _ = reply.send((channel, on, taken));
+                    nj_machine::idle::invalidate();
+                });
+            }
             AppFx::Store(id, cmd) => out.push(Fx::Deliver(MachineId::Store(id.ord()), Delivery::Machine(AppMsg::Store(cmd)))),
             AppFx::StoreWork(work) => out.push(Fx::Deliver(
                 MachineId::Store(work.store().ord()), Delivery::Machine(AppMsg::StoreWork(work)))),
@@ -1618,6 +1647,7 @@ impl Bridge {
             AppFx::Player(req) => self.player_reqs.push(req),
             AppFx::ItemMenu(req) => self.item_menu_reqs.push(req),
             AppFx::JfAuth(command) => super::jf_login::execute(self, command),
+            AppFx::RemoteSubtitle(command) => self.metadata_mut().remote_subtitle(command),
         }
     }
 
@@ -2107,6 +2137,14 @@ fn page_probe(d: &Dispatcher<AppHost>, rig: &Bridge) -> String {
         } else { out.push_str("- rk=-"); }
         return out;
     }
+    if matches!(page.arg, AppArg::LiveTv { .. }) {
+        let Some(live) = page.inst.as_ref().and_then(|i| i.screen.as_any())
+            .and_then(|s| s.downcast_ref::<crate::screens::livetv::LiveTvScreen>()) else { return String::new() };
+        let focus = d.input.engine.current(InputOwner::Entry(page.id));
+        let pill = match rig.chrome.focus(focus) { crate::ui::widgets::TopFocus::Pill(i) => i as i64, _ => -1 };
+        let key = focus.map_or_else(|| "-".to_owned(), |k| format!("{}:{}", k.entry.0, k.elem));
+        return format!(" pill={pill}{} key={key} entry={}", live.focus_word(focus), page.id.0);
+    }
     if matches!(page.arg, AppArg::Search) {
         let Some(search) = page.inst.as_ref().and_then(|i| i.screen.as_any())
             .and_then(|s| s.downcast_ref::<crate::screens::search::SearchScreen>()) else { return String::new() };
@@ -2328,7 +2366,8 @@ pub(crate) fn dismiss_player_overlays(d: &mut Dispatcher<AppHost>) {
         .modals
         .surfaces
         .iter()
-        .filter(|s| matches!(s.entry.arg, AppArg::PlayerOverlay(_)))
+        .filter(|s| matches!(s.entry.arg, AppArg::PlayerOverlay(_))
+            || matches!(&s.entry.arg, AppArg::TrackChoice(arg) if arg.playing_part.is_some()))
         .map(|s| s.entry.id)
         .collect();
     for id in ids {
@@ -2693,9 +2732,9 @@ pub(crate) fn follow_auth_landing(pages: &mut Dispatcher<AppHost>, bridge: &mut 
     }
 }
 
-/// **Select a shared-strip PILL — Home, the Library or Search** (spec §3.4 `NavOp::SelectTab`).
+/// **Select a destination on the shared strip** (spec §3.4 `NavOp::SelectTab`).
 ///
-/// The three strip pills are peers of one another and all stand on Home, so arriving at one
+/// The strip destinations are peers of one another and all stand on Home, so arriving at one
 /// unwinds whatever was above the root: `SelectTab` is a `PopTo(root)` when the root is already
 /// this page and a cover-and-mint otherwise. That is exactly what `Trail::reset()` + `Trail::push()`
 /// spelled by hand, and what the container did NOT do before D1 — `sync_page` pushed for anything
@@ -2759,7 +2798,7 @@ fn pill_of_arg(arg: &AppArg, directory: crate::stores::browse::DirectoryView<'_>
             let section = directory.sections().get(directory.current()?)?;
             pill_of(directory, Pill::Library((section.sid?, section.key)))
         }
-        _ => None,
+        _ => return None,
     }
 }
 
@@ -2770,17 +2809,13 @@ fn pill_of_arg(arg: &AppArg, directory: crate::stores::browse::DirectoryView<'_>
 /// seed or a queued command that the destination's mount consumes, so it is set at the PRESS and
 /// spent when the page comes up — which is where the fade floor used to run it, at alpha 0.
 ///
-/// **`nav_peer`, not `nav_root`**, and the difference is the Library: the three pills are peers
-/// that stand on Home, but a Movies→Shows press is not a navigation at all, it is a TELEPORT
-/// inside one page (`LibraryCmd::Enter`, the store swap and `restore_view`'s scroll jump). Rooting
-/// there would retire the entry and remount the screen, throwing away the viewport memory the
-/// teleport exists to restore.
+/// Movies, Shows and Others share a Library entry. Switching sections changes the store and restores
+/// the viewport within that entry, preserving each section's scroll memory.
 pub(crate) fn nav_tab(
     d: &mut Dispatcher<AppHost>, rig: &mut Bridge, tab: HomeTab,
-    focus_pill: Option<crate::app::chrome::Pill>,
+    focus_pill: Option<HomeTab>,
     ret: Option<ReturnState<u32, PageMemory>>,
 ) {
-    use crate::app::chrome::Pill;
     let arg = match tab {
         HomeTab::Home => {
             // Keep the pill the user was standing on under focus. An IDENTITY, not an index: a
@@ -2792,19 +2827,22 @@ pub(crate) fn nav_tab(
             // and Home comes up on its hero. The alternative — seating the TYPE pill the pressed
             // library folds into — would put the cursor on somebody else's library, which is the
             // confusion this whole change removes.
-            let want = focus_pill
-                .filter(|pill| crate::app::chrome::pill_of(rig.directory.view(), *pill).is_some())
-                .and_then(|pill| match pill {
-                    Pill::Home => Some(HomeTab::Home),
-                    Pill::Search => Some(HomeTab::Search),
-                    Pill::Library(_) | Pill::Account => None,
-                });
+            let want = focus_pill.filter(|tab| matches!(tab, HomeTab::Home | HomeTab::Search));
             if let Some(want) = want { rig.home_command(HomeCmd::FocusStrip(want)); }
             AppArg::Home
         }
         HomeTab::Movies => { rig.enter_library(crate::browse::SecKind::Movie); AppArg::Library }
         HomeTab::Shows => { rig.enter_library(crate::browse::SecKind::Show); AppArg::Library }
+        HomeTab::Others => { rig.enter_library(crate::browse::SecKind::Other); AppArg::Library }
         HomeTab::Search => AppArg::Search,
+        HomeTab::Playlists => {
+            let Some(sid) = rig.chrome.playlist_server() else { return };
+            AppArg::Playlists { sid, item: None }
+        }
+        HomeTab::LiveTv => {
+            let Some(sid) = rig.chrome.live_server() else { return };
+            AppArg::LiveTv { sid }
+        }
     };
     nav_peer(d, arg, ret);
 }
@@ -2947,6 +2985,12 @@ pub(crate) fn background(d: &mut Dispatcher<AppHost>) {
 /// edges: webOS sends `will` and `did` and tells the app nothing about which arrives first.
 pub(crate) fn foreground(d: &mut Dispatcher<AppHost>) {
     d.resume();
+}
+
+pub(crate) fn open_add_to_playlist(d: &mut Dispatcher<AppHost>, sid: crate::catalog::ServerId, rk: String) {
+    if surface_up(d, |arg| matches!(arg, AppArg::Playlists { .. })) { return; }
+    d.nav.next_style = Style::Opaque { snapshot: true };
+    d.request(MachineId::Nav, NavOp::Present(AppArg::Playlists { sid, item: Some(rk) }));
 }
 
 pub(crate) fn open_settings(d: &mut Dispatcher<AppHost>) {
@@ -3162,7 +3206,8 @@ pub(crate) fn text_field_owns_input(d: &Dispatcher<AppHost>) -> bool {
             && d.top_screen().and_then(|screen| screen.as_any())
                 .is_some_and(|screen| screen.is::<crate::screens::jf_login::JfLoginScreen>()))
         // A family page answers to the surface, which has no way to name its type from here.
-        || d.top_surface_name() == Some(crate::screens::root_back::NAME)
+        || (!d.surface_up() && matches!(d.top_arg(), Some(AppArg::Playlists { item: None, .. })))
+        || matches!(d.top_surface_name(), Some(crate::screens::root_back::NAME | crate::screens::playlists::ADD_NAME))
 }
 
 /// **Does the page under the pointer glide at the screen's edges?** No surface is up and the top

@@ -30,6 +30,11 @@ pub enum TileKind {
     Season,
     Episode,
     Collection,
+    /// A Live TV channel. Its artwork is the channel's LOGO, drawn whole on a plain card
+    /// (`widgets::channel_logo_rect`) rather than cover-cropped like a poster.
+    Channel,
+    /// A directory a non-recursive listing puts in the grid: a CONTAINER that is opened rather
+    /// than played, and whose one caption fact is how many files inside it are still unwatched.
     Folder,
     Other,
 }

@@ -22,7 +22,8 @@ fn content_instances_compare_item_identity_and_keep_distinct_entries() {
 #[test]
 fn a_page_arg_wears_the_chrome_its_own_table_says() {
     for r in every_route() {
-        let want = if matches!(r, AppArg::Home | AppArg::Library | AppArg::Search) {
+        let want = if matches!(r, AppArg::Home | AppArg::Library | AppArg::Search | AppArg::Playlists { item: None, .. }
+            | AppArg::LiveTv { .. }) {
             Chrome::TabBar
         } else {
             Chrome::None
@@ -1249,10 +1250,13 @@ fn home_comes_up_on_its_hero_when_the_press_was_a_library_pill() {
     rig.refresh_browse_directory();
     for i in 0..40 { frame(&mut d, &mut rig, AppArg::Home, tick(i), vec![]); }
     let library = rig.directory.view().tab_library(1).expect("a favourite library");
+    assert!(rig.directory.view().tab_has_library(library),
+        "premise: the press was made on a live LIBRARY pill");
     let base = crate::ui::dispatch::STRIP_BASE;
 
-    super::nav_tab(&mut d, &mut rig, crate::screens::registry::HomeTab::Home,
-        Some(crate::app::chrome::Pill::Library(library)), None);
+    // `nav_tab`'s seat is typed by `HomeTab`, and a LIBRARY pill is not one: the press carries no
+    // seat at all, which is what `None` says.
+    super::nav_tab(&mut d, &mut rig, crate::screens::registry::HomeTab::Home, None, None);
     for i in 40..80 { frame(&mut d, &mut rig, AppArg::Home, tick(i), vec![]); }
     assert!(d.nav.top_page().is_some_and(|page| page.arg.same_instance(&AppArg::Home)));
     assert!(d.focus().is_some_and(|key| key.elem < base),

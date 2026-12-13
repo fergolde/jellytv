@@ -124,7 +124,7 @@ pub fn iso_to_unix(s: &str) -> i64 {
 }
 
 /// ISO 639-2 (bibliographic or terminology) → (ISO 639-1, English name).
-fn language(code: &str) -> Option<(&'static str, &'static str)> {
+pub(super) fn language(code: &str) -> Option<(&'static str, &'static str)> {
     const T: &[(&str, &str, &str, &str)] = &[
         ("eng", "eng", "en", "English"), ("fre", "fra", "fr", "French"), ("ger", "deu", "de", "German"),
         ("spa", "spa", "es", "Spanish"), ("ita", "ita", "it", "Italian"), ("por", "por", "pt", "Portuguese"),
@@ -298,6 +298,34 @@ pub fn is_live_part(part: &str) -> bool {
 }
 
 const LIVE_PART: &str = "/LiveTv/Channels/";
+
+/// The queue kind of a Live TV channel ([`channel`]): CH▲ / CH▼ tune its queue neighbours.
+pub const CHANNEL_KIND: &str = "channel";
+
+/// A Live TV channel as a play-queue row: its kind is [`CHANNEL_KIND`], its one part is the
+/// channel's [`live_part`] (the media sources a channel lists are its tuner's, not what this
+/// client plays), and its summary is the programme on air.
+/// Every channel's number in a lineup (the server's channel order): the tuner's own where it gave
+/// one, else the next free numbers after the highest it gave, in lineup order, so a playlist that
+/// numbers nothing (an IPTV M3U) is numbered 1, 2, 3… and can still be typed on the number keys.
+/// A number is free when it is past every tuner number's whole part (`7.1` counts as 7), so a
+/// given number never collides with a tuner's. The Live TV tab and the player's channel queue both
+/// number from the same whole lineup, so they agree.
+pub fn lineup_numbers(lineup: &[BaseItemDto]) -> Vec<String> {
+    fn given(it: &BaseItemDto) -> Option<&str> { it.number.as_deref().map(str::trim).filter(|n| !n.is_empty()) }
+    let whole = |n: &str| n.split(|c: char| !c.is_ascii_digit()).next().and_then(|d| d.parse::<u64>().ok());
+    let mut next = lineup.iter().filter_map(given).filter_map(whole).max().unwrap_or(0);
+    lineup.iter().map(|it| given(it).map_or_else(|| { next += 1; next.to_string() }, str::to_owned)).collect()
+}
+
+pub fn channel(it: &BaseItemDto) -> Metadata {
+    let mut m = item(it, 0);
+    m.kind = CHANNEL_KIND.into();
+    m.summary = it.current_program.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+    m.channel_number = it.number.clone().unwrap_or_default();
+    m.media = vec![Media { part: vec![MediaPart { key: live_part(&it.id), ..Default::default() }], ..Default::default() }];
+    m
+}
 
 /// The media source a [`part_key`] names — the version a playback of that part asks for.
 pub fn media_source_id(part_key: &str) -> Option<&str> {
@@ -590,6 +618,15 @@ pub fn hub(identifier: &str, title: &str, kind: &str, key: &str, items: Vec<Meta
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unnumbered_channels_take_the_numbers_after_the_tuners_highest() {
+        use super::{lineup_numbers, BaseItemDto};
+        let ch = |n: Option<&str>| BaseItemDto { number: n.map(Into::into), ..Default::default() };
+        assert_eq!(lineup_numbers(&[ch(None), ch(None), ch(Some(" "))]), ["1", "2", "3"]);
+        assert_eq!(lineup_numbers(&[ch(Some("7.1")), ch(None), ch(Some("3")), ch(None)]), ["7.1", "8", "3", "9"]);
+        assert!(lineup_numbers(&[]).is_empty());
+    }
+
     use super::*;
     use crate::jf::images::{jf_image_path, split_art_tag};
 

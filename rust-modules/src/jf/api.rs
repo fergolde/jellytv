@@ -48,6 +48,13 @@ pub fn live_shelf(channels: Vec<BaseItemDto>) -> Option<JfShelf> {
     })
 }
 
+/// Home's shelves, and whether the Live TV channel request answered at all: a failed one is not a
+/// server without channels, so Home keeps the On Now shelf it had (`catalog_fetch::landed_ok`).
+pub struct JfHome {
+    pub shelves: Vec<JfShelf>,
+    pub live_answered: bool,
+}
+
 /// One page of a library listing.
 #[derive(Default)]
 pub struct JfPage {
@@ -295,8 +302,12 @@ impl<'a> Jf<'a> {
     }
 
     fn send(&self, path: &str, method: Method, body: Option<&[u8]>) -> Option<crate::http::Reply> {
-        let auth = self.auth_header();
-        let mut headers = vec![crate::http::ACCEPT_JSON, auth.as_str()];
+        self.send_as(&self.auth_header(), path, method, body)
+    }
+
+    /// A queued edit keeps the credential of the viewer who requested it, even if the TV switches profiles.
+    pub(super) fn send_as(&self, auth: &str, path: &str, method: Method, body: Option<&[u8]>) -> Option<crate::http::Reply> {
+        let mut headers = vec![crate::http::ACCEPT_JSON, auth];
         if body.is_some() {
             headers.push("Content-Type: application/json");
         }
@@ -788,7 +799,7 @@ impl<'a> Jf<'a> {
 
     /// Home's library shelves: one "Recently Added" per library (`/Items/Latest`, grouped), in
     /// the user's view order.
-    pub fn home_shelves(&self, count: i64) -> Option<Vec<JfShelf>> {
+    pub fn home_shelves(&self, count: i64) -> Option<JfHome> {
         let uid = self.user_id()?;
         let views: QueryResult<BaseItemDto> = self.get(&Q::new("/UserViews").s("userId", &uid).build())?;
         // One `/Items/Latest` per library, asked together; the shelves keep the libraries' order.
@@ -816,6 +827,7 @@ impl<'a> Jf<'a> {
         });
         // On Now leads the shelves: it is what is on now, and the libraries' newest are still there
         // below it.
+        let live_answered = channels.is_some();
         let mut out: Vec<JfShelf> = live_shelf(channels.map(|r| r.items).unwrap_or_default()).into_iter().collect();
         for (sec, latest) in latest {
             let section: i64 = sec.key.parse().unwrap_or(0);
@@ -835,7 +847,7 @@ impl<'a> Jf<'a> {
                 });
             }
         }
-        Some(out)
+        Some(JfHome { shelves: out, live_answered })
     }
 
     /// What the viewer's whole library looks like right now: its size and its newest item, the two
@@ -1058,7 +1070,7 @@ fn provider_key(scheme: &str) -> &'static str {
     }
 }
 
-fn parse<T: DeserializeOwned>(path: &str, body: &[u8]) -> Option<T> {
+pub(super) fn parse<T: DeserializeOwned>(path: &str, body: &[u8]) -> Option<T> {
     match serde_json::from_slice::<T>(body) {
         Ok(v) => Some(v),
         Err(e) => {

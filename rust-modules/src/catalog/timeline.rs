@@ -79,11 +79,23 @@ pub struct QueueRow {
     pub resume_ms: i64,
     /// `Media[0].Part[0].key` — the direct-play part
     pub part: String,
+    /// `summary` — for a Live TV channel, the programme on air (`jf::convert::channel`), which the
+    /// channel's context line names when it is tuned from the queue.
+    pub summary: String,
+    /// A Live TV channel's number (`Metadata::channel_number`), which the player's number entry
+    /// types; empty for anything else and for a channel its tuner did not number.
+    pub channel_number: String,
     pub vcodec: String,
     pub acodec: String,
 }
 
 impl QueueRow {
+    /// [`QueueRow::of`] for a suite outside this module, on server 0.
+    #[cfg(test)]
+    pub(crate) fn of_for_test(m: super::models::Metadata) -> QueueRow {
+        Self::of(m, super::ServerId::from_raw(0))
+    }
+
     /// Consume a queue `Metadata` row into its lean projection. BY VALUE: the strings are moved,
     /// not cloned, and the rest of the row's tree is dropped as this returns.
     fn of(m: super::models::Metadata, sid: super::ServerId) -> QueueRow {
@@ -115,6 +127,8 @@ impl QueueRow {
             dur_ms: m.duration,
             resume_ms: m.view_offset,
             part,
+            summary: m.summary,
+            channel_number: m.channel_number,
             vcodec,
             acodec,
         }

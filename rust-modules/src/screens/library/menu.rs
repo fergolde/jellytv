@@ -170,7 +170,7 @@ fn type_draft((section_kind, assorted): (SecKind, bool), current: LibraryType) -
     }
     let mut stamp = Stamp::default();
     stamp.tag(13);
-    stamp.tag(u8::from(section_kind == SecKind::Show));
+    stamp.tag(section_kind.index() as u8);
     stamp.tag(u8::from(assorted));
     stamp.u32(current.code());
     MenuDraft { stamp: stamp.finish(), form: MenuForm::new().section(section), selected }

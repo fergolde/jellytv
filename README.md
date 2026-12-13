@@ -24,6 +24,21 @@ hardware decoder.
 - DTS and Dolby TrueHD sent unchanged to an AV receiver or soundbar —
   [lossless audio](docs/lossless-audio.md)
 - Dolby Vision, HDR10, audio and subtitle track choice, styled subtitles, scrub previews, Up Next
+- Search your server's subtitle providers from **Audio & Subtitles** on a title or **Subtitles**
+  during playback. Search starts in your Jellyfin subtitle language, or English if you haven't set
+  one. Change the language for an individual search. Choose **Use subtitle** when the app finds
+  the downloaded track and can select it. If Jellyfin adds several tracks together, open the
+  track list to see which ones you can use. For direct playback, pick a text subtitle such as SRT.
+  Your account needs subtitle management permission and your server needs an enabled provider.
+- On a movie’s details page, choose **+ Add to playlist** to pick a custom playlist or create one.
+- Open **Playlists** in the main navigation to browse custom video playlists by cover. Select a
+  playlist to see its titles in order, then highlight a poster for the year, runtime, rating,
+  genres and synopsis supplied by Jellyfin. Press OK to open the individual title.
+- Create and edit playlists on the TV. Hold OK on a movie or episode and choose **Add to
+  playlist**. Inside a playlist, hold OK on a poster to remove that entry. Open **Edit
+  playlist** to rename the playlist or reorder its entries.
+- Type, Sort and Filter stay visible as you scroll through a library grid. Click a control
+  with the pointer, or press Left from the first column to reach Filter. Down returns to the grid.
 - **Red button**: focused item's detail in the library, Stats for nerds while playing
 - English, Spanish, Belarusian and Russian
 
@@ -37,7 +52,9 @@ including how to check the download: [docs/install-and-verify.md](docs/install-a
 (written for the upstream package; the flow is the same, only the file name differs).
 
 Upstream releases, catalogue listing and support links live in the
-[original project](https://github.com/sostk/native-jelly):
+[original project](https://github.com/sostk/native-jelly) — **Native Jelly**, not this fork, is the
+one in the official Homebrew Channel catalogue (open it, find **Native Jelly** and install;
+updates come through the same entry):
 [Website](https://sostk.github.io/native-jelly/) ·
 [Latest release](https://github.com/sostk/native-jelly/releases/latest) ·
 [Troubleshooting](docs/troubleshooting.md) · [Support on Ko-fi](https://ko-fi.com/swastikpoudel)

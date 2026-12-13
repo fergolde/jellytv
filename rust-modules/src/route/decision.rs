@@ -139,10 +139,10 @@ pub(crate) struct PlaybackSession {
     /// [`apply_plan`] installs it and [`request_play`] retires it, so it always describes the item
     /// the player is showing.
     play_verdict: Option<PlayVerdict>,
-    /// The resolve itself could not produce a plan (no client, worker panic, or worker spawn
-    /// refusal).  Unlike `play_verdict`, this is OUR failure rather than a PMS sentence; it makes
-    /// an empty plan terminal and retryable instead of falling back to an idle black frame.
-    resolve_failed: bool,
+    /// The resolve itself could not produce a plan, and why ([`ResolveFailure`]). Unlike
+    /// `play_verdict`, this is not a refusal the server explained; it makes an empty plan terminal
+    /// and retryable instead of falling back to an idle black frame.
+    resolve_failed: Option<ResolveFailure>,
     /// This playback's encode shape — flavor, delivery, the no-copy switch, the fixed quality
     /// ceiling and (issue #266) the Plex Pass audio DSP. A seek or retranscode rebuilds the
     /// identical start.mkv query from (`cur_rk`, `sess`, the `cur_*_sid` pair, this contract) via
@@ -445,7 +445,7 @@ impl PlaybackSession {
         encoder_start: None,
         runtime_ns: 0,
         play_verdict: None,
-        resolve_failed: false,
+        resolve_failed: None,
         cur_contract: crate::catalog::EncodeContract::original(false, crate::catalog::AudioEnhancements::NONE),
         cur_enhancement: EnhancementOutcome::Off,
         cur_src: (0, 0, 0),
@@ -4347,7 +4347,34 @@ pub(crate) fn play_refused(ps: &PlaybackSession) -> bool {
 /// There is no Engine whose pump could publish Error, so `player::state()` derives it beside the
 /// refusal case.
 pub(crate) fn play_resolution_failed(ps: &PlaybackSession) -> bool {
+    ps.resolve_failed.is_some()
+}
+/// Why the resolve produced no plan, when it did not ([`play_resolution_failed`]).
+pub(crate) fn play_resolution_failure(ps: &PlaybackSession) -> Option<ResolveFailure> {
     ps.resolve_failed
+}
+
+/// **Why a resolve ended with no playable plan and no refusal.** Issue #72: all of these read as
+/// `unspecified`, though the commonest — the server not answering `PlaybackInfo` — is not ours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResolveFailure {
+    /// The app could not run the resolve: no worker, a worker panic, or a plan with no reason.
+    Internal,
+    /// The server gave no usable answer to the playback request.
+    Server(crate::catalog::NoAnswer),
+}
+
+/// PURE: the failure a landed plan carries. `None` when it is playable or the server refused it
+/// (`verdict`, which the read-out explains on its own).
+pub(crate) fn plan_resolve_failure(
+    url_empty: bool,
+    refused: bool,
+    no_answer: Option<crate::catalog::NoAnswer>,
+) -> Option<ResolveFailure> {
+    if !url_empty || refused {
+        return None;
+    }
+    Some(no_answer.map_or(ResolveFailure::Internal, ResolveFailure::Server))
 }
 /// The refusal's own sentence for the read-out to quote — `None` when the server did not refuse,
 /// `Some("")` when it refused without saying why. MAIN THREAD (see [`PlaybackSession::play_verdict`]).
@@ -4393,7 +4420,7 @@ fn clear_play_verdict(ps: &mut PlaybackSession) {
         s.jail_load_blocked = false;
         s.native_start_refused = None;
         s.engine_failure = None;
-        s.resolve_failed = false;
+        s.resolve_failed = None;
         s.requested_resume_ns = 0;
     } }
 }
@@ -5056,6 +5083,7 @@ pub(crate) fn scrobble_stop(
     presented: bool,
 ) {
     if preview_request(ps) {
+        release_preview(ps);
         return;
     }
     let (logical_session, pq, pqi) = (sess(ps), pq_id(ps), pq_item_id(ps));
@@ -6346,6 +6374,12 @@ pub(crate) fn play_pending() -> bool {
     PLAY_BUSY.load(Ordering::SeqCst)
 }
 
+/// This session plays a Live TV channel ([`crate::jf::convert::is_live_part`]): an endless stream
+/// with no duration, always at its live edge, which nothing can seek.
+pub(crate) fn is_live(ps: &PlaybackSession) -> bool {
+    ps.request.as_ref().is_some_and(|r| crate::jf::convert::is_live_part(&r.part))
+}
+
 /// This session is a hero preview. The route backstop must not steal it onto the player.
 pub(crate) fn is_preview(ps: &PlaybackSession) -> bool {
     ps.preview
@@ -6458,7 +6492,9 @@ pub(crate) fn request_play_with(
 }
 
 /// Same resolve door as [`request_play`], flagged as a preview. Does not push a route. Resume is
-/// zero. The caller keeps the detail page mounted.
+/// zero. The caller keeps its page mounted. `ctx` is the trailer's context for a hero preview and
+/// the channel's for a Live TV one.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn request_preview(
     ps: &mut PlaybackSession,
     meta: &mut crate::stores::metadata::MetadataStore,
@@ -6468,6 +6504,7 @@ pub(crate) fn request_preview(
     vcodec: &str,
     acodec: &str,
     title: &str,
+    ctx: &str,
 ) -> bool {
     request_play_inner(
         ps,
@@ -6479,7 +6516,7 @@ pub(crate) fn request_preview(
             vcodec: vcodec.to_owned(),
             acodec: acodec.to_owned(),
             title: title.to_owned(),
-            ctx: crate::metadata::TRAILER_CONTEXT.to_owned(),
+            ctx: ctx.to_owned(),
             preview: true,
             tracks: None,
         },
@@ -6488,6 +6525,36 @@ pub(crate) fn request_preview(
         None,
         false,
     )
+}
+
+/// **A preview's stop writes nothing to the account, but a Live TV preview still holds the server.**
+/// Its channel was opened for it (`AutoOpenLiveStream`), and an iptv channel plays through a
+/// conversion: both are this client's to end, or the tuner and the encoder outlive the preview.
+/// `transcode_stop` ends exactly those two and reports nothing ([`crate::jf`]'s doc on it). A
+/// trailer preview is a direct play that opened nothing, so nothing is sent for one.
+fn release_preview(ps: &mut PlaybackSession) {
+    let encoder = if is_live(ps) { take_active_encoder() } else { String::new() };
+    ps.tsession.clear();
+    let identities = preview_release_identities(is_live(ps), &sess(ps), &encoder);
+    if !identities.is_empty() {
+        crate::player::log("preview: releasing the live channel's tuner and conversion");
+        retire_plan_resources(super::plan::AbandonedPlanResources { sid: cur_sid(ps), identities });
+    }
+}
+
+/// The server identities a preview's stop ends: none for a trailer; a live channel's playback
+/// session, under which its tuner and any conversion are filed, and the encoder's own when it differs.
+fn preview_release_identities(live: bool, session: &str, encoder: &str) -> Vec<String> {
+    if !live {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(2);
+    for id in [session, encoder] {
+        if !id.is_empty() && !out.iter().any(|o| o == id) {
+            out.push(id.to_owned());
+        }
+    }
+    out
 }
 
 /// Common async request transaction. A retry waits for the real stop's PMS work on THIS worker
@@ -6563,7 +6630,7 @@ fn request_play_inner(
         s.native_start_refused = None;
         s.finished = false; // a flag the previous stop never took must not mark THIS item
         s.engine_failure = None;
-        s.resolve_failed = false;
+        s.resolve_failed = None;
     } };
     // …and the outgoing item's track/marker/chapter store, for exactly the reason above: it stays
     // the PREVIOUS leaf's until this resolve lands. See `metadata::retire_playing_item`.
@@ -6659,7 +6726,7 @@ fn request_play_inner(
         // there is no worker, so nothing will ever land: releasing this is what keeps the screen
         // from wedging on a spinner that can never resolve
         PLAY_BUSY.store(false, Ordering::SeqCst);
-        { let s = &mut *ps; s.resolve_failed = true };
+        { let s = &mut *ps; s.resolve_failed = Some(ResolveFailure::Internal) };
         let mut resume = PLAY_RESUME.lock().unwrap_or_else(|e| e.into_inner());
         if resume.as_ref().is_some_and(|(owner, _)| *owner == gen) {
             *resume = None;
@@ -7101,7 +7168,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::Meta
     } else {
         String::new()
     };
-    let resolve_failed = plan.url.is_empty() && plan.verdict.is_none();
+    let resolve_failed = plan_resolve_failure(plan.url.is_empty(), plan.verdict.is_some(), plan.no_answer);
     meta.run(crate::stores::metadata::MetadataCmd::InstallPlaying(
         plan.playing,
     ));
@@ -7354,7 +7421,7 @@ fn prepare_original_remux(
             let _ = c.transcode_stop(&replacement);
             return None;
         }
-        crate::catalog::Negotiation::Unreachable => {
+        crate::catalog::Negotiation::Unreachable(_) => {
             let _ = c.transcode_stop(&replacement);
             return None;
         }
@@ -9282,6 +9349,53 @@ pub(crate) fn episode_neighbours(ps: &PlaybackSession) -> (bool, bool) {
     let episode = |row: Option<&crate::catalog::QueueRow>| row.is_some_and(|r| r.kind == "episode"
         && r.sid == cur_sid(ps) && !r.rk.is_empty());
     (episode(at.checked_sub(1).and_then(|i| ps.queue.get(i))), episode(ps.queue.get(at + 1)))
+}
+
+/// The channel CH▲ (`up`) or CH▼ tunes from a playing Live TV channel: its neighbour in the
+/// channel queue (`jf::playback::create_play_queue`, which wraps at both ends), or `None` while the
+/// queue has not landed or holds no other channel. Cloned at the press, like [`adjacent_episode`].
+pub(crate) fn adjacent_channel(ps: &PlaybackSession, up: bool) -> Option<crate::catalog::QueueRow> {
+    if !is_live(ps) { return None; }
+    let at = crate::catalog::queue_index_of(&ps.queue, ps.pq_item_id.parse().unwrap_or(0),
+        cur_sid(ps), &cur_rk(ps))?;
+    let n = ps.queue.len();
+    let to = if up { (at + 1) % n } else { (at + n - 1) % n };
+    let row = &ps.queue[to];
+    (to != at && row.kind == crate::jf::convert::CHANNEL_KIND && row.sid == cur_sid(ps) && !row.rk.is_empty())
+        .then(|| row.clone())
+}
+
+/// A playing Live TV channel's lineup, in the server's order (`jf::playback::create_play_queue`):
+/// what the player's number entry types against. Empty for anything that is not live.
+pub(crate) fn channel_lineup(ps: &PlaybackSession) -> &[crate::catalog::QueueRow] {
+    if is_live(ps) { &ps.queue } else { &[] }
+}
+
+/// A session playing Live TV channel `playing` from a queue of `(rk, number)` channels, for the
+/// player screen's number-entry tests (the session's fields are this module's).
+#[cfg(test)]
+pub(crate) fn live_session_for_test(channels: &[(&str, &str)], playing: &str) -> PlaybackSession {
+    let part = |rk: &str| crate::jf::convert::live_part(&format!("{rk:0>32}"));
+    let mut ps = PlaybackSession::IDLE;
+    ps.request = Some(PlaybackRequest { sid: ServerId::from_raw(0), rk: playing.into(), part: part(playing),
+        vcodec: String::new(), acodec: String::new(), title: String::new(), ctx: String::new(), preview: false,
+        tracks: None });
+    ps.cur_sid = ServerId::from_raw(0);
+    ps.cur_rk = playing.into();
+    ps.queue = channels.iter().map(|(rk, number)| crate::catalog::QueueRow {
+        sid: ServerId::from_raw(0), rk: (*rk).into(), kind: crate::jf::convert::CHANNEL_KIND.into(),
+        title: format!("Channel {number}"), channel_number: (*number).into(), part: part(rk), ..Default::default()
+    }).collect();
+    ps
+}
+
+/// The channel `rk` in a playing Live TV channel's queue, which the player's number entry and its
+/// previous-channel key tune: `None` for the channel already playing, one the queue does not hold
+/// (it has not landed, or was rebuilt without it) and any session that is not live.
+pub(crate) fn queued_channel(ps: &PlaybackSession, rk: &str) -> Option<crate::catalog::QueueRow> {
+    if !is_live(ps) || rk == cur_rk(ps) { return None; }
+    ps.queue.iter().find(|row| row.rk == rk && row.kind == crate::jf::convert::CHANNEL_KIND
+        && row.sid == cur_sid(ps)).cloned()
 }
 
 /// Clone at the activation boundary, before teardown retires the outgoing queue.

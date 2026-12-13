@@ -1056,6 +1056,9 @@ pub(crate) struct Plan {
     /// rides along so the read-out can quote the server instead of guessing. `None` on every other
     /// plan, including one that simply failed to reach the server.
     pub verdict: Option<PlayVerdict>,
+    /// The server gave no usable answer to `PlaybackInfo` (issue #72), and how. `None` on every
+    /// other plan; a forced playback carries its failure as `verdict` instead.
+    pub no_answer: Option<crate::catalog::NoAnswer>,
     /// the episode queued after this one, straight off the `continuous=1` PlayQueue
     pub up_next: Option<UpNext>,
     /// that same PlayQueue's whole returned window, projected on the worker (see `queue`)
@@ -1378,10 +1381,12 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
             });
             return plan;
         }
-        crate::catalog::Negotiation::Unreachable => {
-            crate::player::log("playbackinfo: no usable answer");
+        crate::catalog::Negotiation::Unreachable(why) => {
+            crate::player::log(&format!("playbackinfo: no usable answer ({})", why.describe()));
             if forced {
                 plan.verdict = Some(PlayVerdict::Forced(ForcedFailure::OpenFailed));
+            } else {
+                plan.no_answer = Some(why);
             }
             return plan;
         }
@@ -1402,7 +1407,10 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
         plan.verdict = Some(PlayVerdict::Forced(ForcedFailure::Unauthorized));
         return plan;
     }
-    if env.preview && !crate::player::preview::accepts_direct_play(direct, !part.is_empty(), false) {
+    // A Live TV channel previews through whatever the server answered: a channel off an iptv
+    // playlist is HLS the panel cannot direct-play, and the conversion is what makes it watchable.
+    // Its stop ends that conversion and the tuner (`decision::release_preview`).
+    if env.preview && !live && !crate::player::preview::accepts_direct_play(direct, !part.is_empty(), false) {
         crate::player::log("preview: refused — not a direct play");
         let _ = client.transcode_stop(&session);
         return plan;

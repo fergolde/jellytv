@@ -531,6 +531,13 @@ pub(crate) fn content_requests(app: &mut App, fr: &Frame) {
         // A delayed effect cannot navigate for an instance that has already been covered.
         if app.pages.nav.input_owner() != Some(InputOwner::Entry(entry)) { continue; }
         match request {
+            ContentReq::MainTab(tab) => {
+                if matches!(app.route(), AppArg::Playlists { item: None, .. } | AppArg::LiveTv { .. })
+                    && app.bridge.search_tab_available(tab) {
+                    bridge::nav_tab(&mut app.pages, &mut app.bridge, tab, Some(HomeTab::Home), Some(ret));
+                }
+            }
+            ContentReq::Account => chip_activate(&mut app.pages),
             ContentReq::Push(arg) => {
                 halt_preview(app);
                 // The page's own press frame captured `ret`, so it rides the request rather than
@@ -549,6 +556,10 @@ pub(crate) fn content_requests(app: &mut App, fr: &Frame) {
             } => {}
             ContentReq::Back if app.pages.nav.is_surface(entry) =>
                 app.pages.request_with_return(source, NavOp::Dismiss(entry), ret),
+            ContentReq::Back if matches!(app.route(), AppArg::Playlists { item: None, .. }) =>
+                bridge::nav_tab(&mut app.pages, &mut app.bridge, HomeTab::Home, Some(HomeTab::Playlists), Some(ret)),
+            ContentReq::Back if matches!(app.route(), AppArg::LiveTv { .. }) =>
+                bridge::nav_tab(&mut app.pages, &mut app.bridge, HomeTab::Home, Some(HomeTab::LiveTv), Some(ret)),
             ContentReq::Back if app.pages.nav.pending_surface().is_some() =>
                 app.pages.request_with_return(source, NavOp::Dismiss(app.pages.nav.pending_surface().unwrap()), ret),
             // The chrome question (`Nav::Back { bar }`) is not asked here any more: the container
@@ -596,6 +607,34 @@ pub(crate) fn content_requests(app: &mut App, fr: &Frame) {
                     &vcodec,
                     &acodec,
                     &title,
+                    crate::metadata::TRAILER_CONTEXT,
+                );
+                if ok {
+                    PREVIEW_HOST.with(|h| h.set(Some(instance)));
+                } else {
+                    crate::player::preview::note_admission_refused();
+                }
+            }
+            ContentReq::LivePreview { channel, window } => {
+                let sid = crate::route::item_sid(channel.sid);
+                if channel.part.is_empty()
+                    || !matches!(
+                        crate::player::preview::request_live_start(sid, &channel.rk, fr.now, window),
+                        crate::player::preview::Start::Accepted
+                    )
+                {
+                    continue;
+                }
+                let ok = crate::route::request_preview(
+                    &mut app.player.session,
+                    app.bridge.metadata_mut(),
+                    sid,
+                    &channel.rk,
+                    &channel.part,
+                    &channel.vcodec,
+                    &channel.acodec,
+                    &channel.title,
+                    &super::playback::movie_ctx(&channel),
                 );
                 if ok {
                     PREVIEW_HOST.with(|h| h.set(Some(instance)));
@@ -752,7 +791,7 @@ fn search_requests(app: &mut App) {
                 if !app.bridge.search_tab_available(*tab) { continue; }
                 if matches!(tab, HomeTab::Search) { continue }
                 bridge::nav_tab(&mut app.pages, &mut app.bridge, *tab,
-                    Some(crate::app::chrome::Pill::Home), Some(ret));
+                    Some(HomeTab::Home), Some(ret));
             }
             // **Search ENTERS the library it pressed** (spec S1/S5) — the press is not ignored:
             // the strip is the same control on all three bar-wearing pages, and a person aiming
@@ -878,7 +917,7 @@ fn library_requests(app: &mut App, now: u32) {
             }
             LibraryReq::Tab(tab) => {
                 bridge::nav_tab(&mut app.pages, &mut app.bridge, tab,
-                    Some(crate::app::chrome::Pill::Home), Some(ret));
+                    Some(HomeTab::Home), Some(ret));
             }
             // On the Library page itself this is the same teleport the *Library · name ⌄* row
             // performs; from another page `nav_library` is the peer navigation.

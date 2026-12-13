@@ -65,6 +65,35 @@ pub(crate) fn time_left(remaining_ms: i64) -> String {
     }
 }
 
+/// How far the TV's local time runs ahead of UTC at `unix_s`, in seconds — the zone the set is
+/// configured for (on webOS `/etc/localtime` links to the zone file the Settings app writes), with
+/// its summer time. 0 when the C library cannot say.
+pub(crate) fn local_offset_s(unix_s: i64) -> i64 {
+    let t = unix_s as libc::time_t;
+    // SAFETY: `localtime_r` writes only into the `tm` it is handed; both outlive the call.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() { return 0; }
+    i64::from(tm.tm_gmtoff)
+}
+
+/// **The local time of day at an epoch second under a zone offset** — the adapter for a caller
+/// that holds UTC seconds and a [`local_offset_s`] (the Live TV guide's column times) rather than a
+/// reading taken from the wall clock.
+///
+/// It decides nothing: the reading is built here and the FORMAT is [`time_of_day`]'s, so the guide
+/// and the player's ends-at line cannot disagree about whether the household reads `21:40` or
+/// `9:40 PM`.
+///
+/// Its one caller is the Live TV guide (`screens/livetv.rs`, programme times), which reads the UTC
+/// seconds off the clock once and keeps the offset beside them; the test below pins the reading it
+/// builds.
+pub(crate) fn time_of_day_at(unix_s: i64, offset_s: i64) -> String {
+    let s = (unix_s + offset_s).rem_euclid(86_400);
+    let hour = u8::try_from(s / 3600).unwrap_or(0);
+    let minute = u8::try_from(s % 3600 / 60).unwrap_or(0);
+    time_of_day(LocalTime { hour, minute })
+}
+
 /// Playback clock — "1:23:45" past the hour, else "3:45" (scrubber clocks, chapter stamps).
 pub(crate) fn clock(ms: i64) -> String {
     let s = (ms / 1000).max(0);
@@ -380,7 +409,23 @@ pub(crate) fn resolution(res: &str, width: i64, height: i64) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::resolution;
+    use super::{resolution, time_of_day, time_of_day_at, LocalTime};
+
+    /// A time of day is the local wall clock: the offset applies, and it wraps past midnight.
+    #[test]
+    fn a_time_of_day_reads_on_the_local_clock() {
+        let utc_0730 = 1_765_092_600; // 2025-12-07T07:30:00Z
+        let at = |hour, minute| time_of_day(LocalTime { hour, minute });
+        // The zone offset is the caller's and the reading is built from it; the hour CYCLE and the
+        // day period stay `time_of_day`'s decision, which is why these compare against it rather
+        // than spelling "18:30" (`the_clock_time_follows_the_televisions_hour_cycle` owns that).
+        assert_eq!(time_of_day_at(utc_0730, 0), at(7, 30));
+        assert_eq!(time_of_day_at(utc_0730, 11 * 3600), at(18, 30));
+        assert_eq!(time_of_day_at(utc_0730, -8 * 3600), at(23, 30));
+        assert_eq!(time_of_day_at(utc_0730, 5 * 3600 + 45 * 60), at(13, 15));
+        // Midnight wraps instead of naming hour 24.
+        assert_eq!(time_of_day_at(utc_0730, 17 * 3600), at(0, 30));
+    }
 
     /// The mapping is fed PMS's own values, and PMS string-encodes them — including the ones that
     /// look like integers ("1080"), which is the case that must come out as "1080p" and not as a
